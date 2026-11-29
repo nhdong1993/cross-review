@@ -856,26 +856,26 @@ test("observation: an unreadable queue still reports history and no live figure"
 
 const hline = (i, over = {}) => JSON.stringify({ v: 1, id: `IDSEED-${i}`, key: "KEYSEED", repo_id: "REPOSEED", started_at: i * 10, ended_at: i * 10 + 5, repo: "app", worktree: "wt", label: "vitest", queued_at: i * 10 - 2, wait_s: 2, dur_s: 5, exit: 0, est_mb: 512, est_cores: 2, peak: { mem_mb: 300.5 + i, cpu_pct: 120, samples: 3, mem_low: false }, partial: false, vm: null, overlapped: false, heads_total: 1, heads_passed: 1, heads_exact: true, shadow: [{ repo: "DETAILSEED", label: "x", passed: true, reason: "passed", samples: 2 }], shadow_truncated: false, ...over });
 
-test("history: the newest 20 runs, newest first, validated, without keys, ids or shadow detail", () => {
+test("history: the newest 100 runs, newest first, validated, without keys, ids or shadow detail", () => {
   const p = provider();
   assert.deepEqual(readHistory(p), [], "no file: an empty history");
   const lines = [JSON.stringify({ v: 1, snapshot: true, lines: 30, overflow: false, state: { KEYSEED: { budget_mb: 900, fits: 1 } } })];
-  for (let i = 1; i <= 30; i++) lines.push(hline(i));
+  for (let i = 1; i <= 130; i++) lines.push(hline(i));
   lines.push("{torn", JSON.stringify({ v: 2, ended_at: 9999 }), JSON.stringify({ v: 1, ended_at: "soon" }));
-  lines.push(hline(31, { exit: 17, partial: true, est_mb: null, peak: null, heads_total: 200, heads_passed: 3, heads_exact: false, shadow: Array(20).fill({ repo: "DETAILSEED" }) }));
-  lines.push(hline(32, { peak: { mem_mb: 700, cpu_pct: null, samples: 2, mem_low: true }, wait_s: -1, heads_total: 21, heads_passed: 1 }));
+  lines.push(hline(131, { exit: 17, partial: true, est_mb: null, peak: null, heads_total: 200, heads_passed: 3, heads_exact: false, shadow: Array(20).fill({ repo: "DETAILSEED" }) }));
+  lines.push(hline(132, { peak: { mem_mb: 700, cpu_pct: null, samples: 2, mem_low: true }, wait_s: -1, heads_total: 21, heads_passed: 1 }));
   fs.writeFileSync(historyFile(p), lines.join("\n") + "\n");
   const h = readHistory(p);
-  assert.equal(h.length, 20);
-  assert.deepEqual(h.map(r => r.endedAt), Array.from({ length: 20 }, (_, i) => (32 - i) * 10 + 5));
-  assert.deepEqual(h[0], { endedAt: 325, repo: "app", worktree: "wt", label: "vitest", waitS: null, durS: 5, exit: 0, peakMemMb: 700, peakCpuPct: null, memLow: true, estMb: 512, partial: false, heads: 21, headsPassed: 1, headsExact: true });
-  assert.deepEqual(h[1], { endedAt: 315, repo: "app", worktree: "wt", label: "vitest", waitS: 2, durS: 5, exit: 17, peakMemMb: null, peakCpuPct: null, memLow: false, estMb: null, partial: true, heads: 200, headsPassed: 3, headsExact: false });
+  assert.equal(h.length, 100);
+  assert.deepEqual(h.map(r => r.endedAt), Array.from({ length: 100 }, (_, i) => (132 - i) * 10 + 5));
+  assert.deepEqual(h[0], { endedAt: 1325, repo: "app", worktree: "wt", label: "vitest", waitS: null, durS: 5, exit: 0, peakMemMb: 700, peakCpuPct: null, memLow: true, estMb: 512, partial: false, heads: 21, headsPassed: 1, headsExact: true });
+  assert.deepEqual(h[1], { endedAt: 1315, repo: "app", worktree: "wt", label: "vitest", waitS: 2, durS: 5, exit: 17, peakMemMb: null, peakCpuPct: null, memLow: false, estMb: null, partial: true, heads: 200, headsPassed: 3, headsExact: false });
   // through the whole reader, with a live queue: nothing private reaches the payload
   record(p, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101 });
   observerFile(p, sample());
   const text = JSON.stringify(readTests({ paths: p, processRows: () => ROWS, step: () => null, now: 1003 }));
   for (const seed of ["KEYSEED", "REPOSEED", "IDSEED", "DETAILSEED", "PENDINGSEED"]) assert.equal(text.includes(seed), false, seed);
-  assert.equal(JSON.parse(text).history.length, 20);
+  assert.equal(JSON.parse(text).history.length, 100);
 });
 
 test("history: runs that ended in the same second keep the order they were written in", () => {

@@ -438,7 +438,7 @@ export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, st
 const FRESH_S = 15; // three sample intervals
 const AHEAD_S = 5; // tolerance for a sample stamped slightly ahead of this clock
 const HISTORY_LIMIT = 2 * 1024 * 1024; // larger than the observer ever writes: unknown, never read in part
-const HISTORY_ROWS = 20;
+const HISTORY_ROWS = 100; // what the page can page through; a cap on what is sent, not a page size
 const EST_STATES = new Set(["measured", "unmeasured", "overrun", "unknown"]);
 const n0 = x => (typeof x === "number" && Number.isFinite(x) && x >= 0 ? x : null);
 const startOf = s => String(s).replace(/\s+/g, " ").trim();

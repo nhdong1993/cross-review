@@ -61,6 +61,8 @@ body { padding-bottom: var(--foot); }
 #testing-block { display: none; } #testing-block.on { display: block; }
 #test-runs td.run .line2 { overflow-wrap: anywhere; }
 #test-history td.run .line2 { overflow-wrap: anywhere; }
+/* columns a phone folds into a line under Run */
+#tests .sm-only { display: none; }
 #tests .strip { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 10px 0 2px; font-size: 13px; color: var(--soft); }
 #tests .strip b { font-weight: 500; color: var(--muted); margin-right: 4px; }
 #tests .strip.soft { color: var(--muted); }
@@ -69,6 +71,8 @@ body { padding-bottom: var(--foot); }
 #tests .bad { color: var(--red); }
 @media (max-width: 600px) {
   #tests th.w-state, #tests th.w-for { width: auto; }
+  #tests .sm-hide { display: none; }
+  #tests .sm-only { display: block; }
   /* phones: the tabs show their icons only (the label stays their accessible name), so all four fit */
   .wrap { padding: 0 16px; }
   .top .wrap { gap: 20px; }

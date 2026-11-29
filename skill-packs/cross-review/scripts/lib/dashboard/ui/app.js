@@ -267,58 +267,119 @@ function renderFilters(id = "#f-ws") {
 // Pages that fit the window (user decisions 2026-10-15 for History, 2026-10-16 for Plans): from
 // `offset`, as many rows as fit with the pager under them, so the page does not scroll; at least
 // PAGE_MIN_ROWS. Rows wrap differently, so a page is measured on the rows it shows. The forward
-// link moves the offset past the rows shown; the back link goes back to the offset before.
+// link moves the offset past the rows shown; the back link measures, for the window as it is now,
+// the page that ends right before the first row shown (user decision 2026-11-30), so a resize
+// between turns skips nothing.
 const PAGE_MIN_ROWS = 3;
 const PAGE_MAX_ROWS = 100; // more rows than any window holds; bounds the rows laid out to measure
 
-function paintPage(pg, rows, count, pager) {
+function paintPage(pg, rows, count, pager, measuring = false) {
   const shown = rows.slice(pg.offset, pg.offset + count);
   $(pg.body).innerHTML = shown.length ? shown.map(pg.row).join("") : pg.empty();
-  $(pg.pager).innerHTML = pager
-    ? `<a data-${pg.attr}="-1"${pg.offset === 0 ? ' class="off"' : ""}>‹ ${pg.back}</a><span>${pg.offset + 1}–${pg.offset + shown.length} of ${rows.length}</span><a data-${pg.attr}="1"${pg.offset + shown.length >= rows.length ? ' class="off"' : ""}>${pg.forward} ›</a>`
+  // links without href take no keyboard focus: a button role and tabindex; a live repaint keeps the focus,
+  // carried past fitPage's measuring paint (which shows every remaining row, so Older is off there)
+  const box = $(pg.pager);
+  const had = box.contains(document.activeElement) ? document.activeElement.getAttribute(`data-${pg.attr}`) : pg.refocus ?? null;
+  const link = (dir, off, text) => `<a data-${pg.attr}="${dir}" role="button"${off ? ' class="off" aria-disabled="true"' : ' tabindex="0"'}>${text}</a>`;
+  box.innerHTML = pager
+    ? `${link(-1, pg.offset === 0, `‹ ${pg.back}`)}<span>${pg.offset + 1}–${pg.offset + shown.length} of ${rows.length}</span>${link(1, pg.offset + shown.length >= rows.length, `${pg.forward} ›`)}`
     : "";
+  pg.refocus = measuring ? had : null;
+  if (had !== null && !measuring) (box.querySelector(`a[data-${pg.attr}="${had}"]:not(.off)`) || box.querySelector("a:not(.off)"))?.focus({ preventScroll: true });
   pg.shown = shown.length;
   if (pg.painted) pg.painted();
 }
 
 function fitPage(pg, rows) {
+  // a saved end belongs to the list it was measured on: a list of another length drops it for good, shown or not
+  if (pg.untilOf !== rows.length) pg.until = null;
+  // back link: the page ends before row `end`; the candidates are the rows before it
+  const end = pg.backFrom ? Math.min(pg.backFrom, rows.length) : null;
+  pg.backFrom = null;
+  if (end !== null) pg.offset = Math.max(0, end - PAGE_MAX_ROWS);
   pg.offset = Math.max(0, Math.min(pg.offset, rows.length - 1));
   const left = rows.length - pg.offset;
   if (!$(pg.section).classList.contains("on")) {
     // hidden: nothing to measure; the route renders again when it shows
-    paintPage(pg, rows, Math.min(left, 10), rows.length > 10);
+    if (end !== null) pg.offset = Math.max(0, end - 10);
+    paintPage(pg, rows, Math.min(rows.length - pg.offset, 10), rows.length > 10);
     return;
   }
   // Lay out the candidates with the pager, then keep the rows that end above the pager's place
-  paintPage(pg, rows, Math.min(left, PAGE_MAX_ROWS), true);
+  paintPage(pg, rows, end !== null ? end - pg.offset : Math.min(left, PAGE_MAX_ROWS), true, true);
   const pager = $(pg.pager);
   const main = pager.closest("main");
   // the footer stays in the window too
   const foot = $(".site-foot");
   const footH = foot ? foot.getBoundingClientRect().height + (parseFloat(getComputedStyle(foot).marginTop) || 0) : 0;
-  const budget = window.innerHeight - (parseFloat(getComputedStyle(main).paddingBottom) || 0) - footH
-    - pager.getBoundingClientRect().height - (parseFloat(getComputedStyle(pager).marginTop) || 0);
+  const room = pager.getBoundingClientRect().height + (parseFloat(getComputedStyle(pager).marginTop) || 0);
+  const budget = window.innerHeight - (parseFloat(getComputedStyle(main).paddingBottom) || 0) - footH - room;
+  const laid = [...$(pg.body).querySelectorAll("tr[data-row]")];
+  // the rows on a page set its column widths, so a choice is checked on the page as painted
+  const bottom = () => {
+    const shown = $(pg.body).querySelectorAll("tr[data-row]");
+    return shown[shown.length - 1].getBoundingClientRect().bottom + window.scrollY;
+  };
+  if (end !== null) {
+    // from the last candidate up, as many rows as fit when the first of them starts where the page starts
+    const top = laid[0].getBoundingClientRect().top + window.scrollY, last = laid[laid.length - 1].getBoundingClientRect().bottom;
+    let k = 0;
+    while (k < laid.length && top + last - laid[laid.length - 1 - k].getBoundingClientRect().top <= budget) k++;
+    // the estimate is checked on the page itself: one row less or more
+    const lowest = Math.min(PAGE_MIN_ROWS, end);
+    const fits = n => {
+      pg.offset = end - n;
+      paintPage(pg, rows, n, true, true);
+      return bottom() <= budget;
+    };
+    k = Math.max(lowest, k);
+    while (k > lowest && !fits(k)) k--;
+    while (k < end && fits(k + 1)) k++;
+    // the page keeps this end through live repaints of the same list, so Older comes back to the page it left
+    pg.until = end;
+    pg.untilOf = rows.length;
+    if (k < end) {
+      pg.offset = end - k;
+      paintPage(pg, rows, k, true);
+      return;
+    }
+    // back at the newest rows: the first page, filled as usual up to that end
+    pg.offset = 0;
+    fitPage(pg, rows);
+    return;
+  }
   let fit = 0;
-  for (const row of $(pg.body).querySelectorAll("tr[data-row]")) {
+  for (const row of laid) {
     if (row.getBoundingClientRect().bottom + window.scrollY > budget) break;
     fit++;
   }
-  fit = Math.max(Math.min(PAGE_MIN_ROWS, left), fit);
+  // every row fits in the room the pager would take: no pager needed (user decision 2026-11-30)
+  if (pg.offset === 0 && fit < left && laid.length === left && laid[left - 1].getBoundingClientRect().bottom + window.scrollY <= budget + room) fit = left;
+  // a page the back link measured shows the same rows again, unless every row fits with no pager;
+  // the check on the painted page below shortens it only when those rows really overflow
+  const saved = pg.until > pg.offset && !(pg.offset === 0 && fit >= left);
+  if (saved) fit = pg.until - pg.offset;
+  // the three-row minimum never reaches past a saved end into the page Older returns to
+  const lowest = Math.min(PAGE_MIN_ROWS, saved ? fit : left);
+  fit = Math.max(lowest, fit);
   // everything from the first row fits: no pager
-  paintPage(pg, rows, fit, !(pg.offset === 0 && fit >= left));
-}
-
-function turnPage(pg, dir) {
-  if (dir > 0) {
-    pg.back_.push(pg.offset);
-    pg.offset += pg.shown;
-  } else {
-    pg.offset = pg.back_.length ? pg.back_.pop() : 0;
+  let paged = !(pg.offset === 0 && fit >= left);
+  paintPage(pg, rows, fit, paged);
+  while (fit > lowest && bottom() > (paged ? budget : budget + room)) {
+    fit--;
+    paged = true;
+    paintPage(pg, rows, fit, true);
   }
 }
 
+function turnPage(pg, dir) {
+  pg.until = null;
+  if (dir > 0) pg.offset += pg.shown;
+  else pg.backFrom = pg.offset;
+}
+
 const hist = {
-  offset: 0, back_: [], section: "#sessions", body: "#history", pager: "#h-pager", attr: "hpage", back: "Newer", forward: "Older",
+  offset: 0, section: "#sessions", body: "#history", pager: "#h-pager", attr: "hpage", back: "Newer", forward: "Older",
   row: historyRow,
   empty: () => `<tr class="empty"><td colspan="7" class="soft">${data.history.length ? "No session matches." : "No finished sessions yet."}</td></tr>`,
 };
@@ -378,13 +439,26 @@ function hostStrip(t) {
   ].join("")}</div>`;
 }
 
+/** A finished run: one cell per figure; under Run only a note when there is one, and on a phone the columns it hides. */
 function testHistoryRow(h) {
   const where = h.repo ? `${h.repo} · ${h.worktree}` : h.worktree;
-  const heads = h.heads ? ` · ${h.headsExact ? "" : "at least "}${h.headsPassed} of ${h.headsExact ? "" : "at least "}${h.heads} waiting heads passed resource checks` : "";
-  const line2 = `${where} · waited ${h.waitS === null ? DASH : clock(h.waitS)} · ran ${h.durS === null ? DASH : clock(h.durS)} · peak ${h.memLow ? "at least " : ""}${memText(h.peakMemMb)}, ${coresText(h.peakCpuPct)}${h.partial ? " · partial" : ""}${heads}`;
+  const waited = h.waitS === null ? DASH : clock(h.waitS);
+  const ran = h.durS === null ? DASH : clock(h.durS);
+  const mem = `${h.memLow ? "at least " : ""}${memText(h.peakMemMb)}`;
+  const cpu = coresText(h.peakCpuPct);
+  const heads = h.heads ? `${h.headsExact ? "" : "at least "}${h.headsPassed} of ${h.headsExact ? "" : "at least "}${h.heads} waiting heads passed resource checks` : "";
+  const note = [h.partial ? "partial" : "", heads].filter(Boolean).join(" · ");
+  const all = [where, `waited ${waited}`, `ran ${ran}`, `peak ${mem}, ${cpu}`, note].filter(Boolean).join(" · ");
   const exit = h.exit === null ? DASH : h.exit === 0 ? "0" : `<span class="bad">${h.exit}</span>`;
-  return `<tr><td class="run">${esc(h.label)}<div class="line2">${esc(line2)}</div></td><td class="num soft">${esc(changed(h.endedAt))}</td><td class="num mono">${exit}</td></tr>`;
+  return `<tr data-row><td class="run" title="${esc(`${h.label}\n${all}`)}"><span class="nw">${esc(h.label)}</span>${note ? `<div class="line2">${esc(note)}</div>` : ""}<div class="line2 sm-only">${esc([where, `waited ${waited}`, cpu].filter(Boolean).join(" · "))}</div></td>
+    <td class="soft brk sm-hide">${esc(where || DASH)}</td><td class="num mono sm-hide">${waited}</td><td class="num mono">${ran}</td><td class="num">${h.memLow ? "at least " : ""}<span class="nw">${esc(memText(h.peakMemMb))}</span></td><td class="num nw sm-hide">${esc(cpu)}</td>
+    <td class="num soft">${esc(changed(h.endedAt))}</td><td class="num mono">${exit}</td></tr>`;
 }
+
+const testsPage = {
+  offset: 0, section: "#tests", body: "#test-history", pager: "#t-pager", attr: "tpage", back: "Newer", forward: "Older",
+  row: testHistoryRow, empty: () => "",
+};
 
 /** A test-slot run: Waited stops at the moment it got the slot; only the cells that still count carry data-since. */
 function testRow(r) {
@@ -398,7 +472,8 @@ function testRow(r) {
     : `<td class="num mono" data-since="${Number(r.queuedAt) || 0}">${clock(nowS() - r.queuedAt)}</td>`;
   const ran = running ? `<td class="num mono" data-since="${Number(r.runningAt) || 0}">${clock(nowS() - r.runningAt)}</td>` : `<td class="num soft">—</td>`;
   return `<tr><td>${st(running ? "running" : "waiting", running ? "running" : "waiting")}</td>
-    <td class="run">${esc(r.label)}${line2 ? `<div class="line2">${esc(line2)}</div>` : ""}${line3 ? `<div class="line2 usage">${r.state === "running" ? esc(line3) : line3}</div>` : ""}</td>${waited}${ran}</tr>`;
+    <td class="run">${esc(r.label)}${line3 ? `<div class="line2 usage">${r.state === "running" ? esc(line3) : line3}</div>` : ""}${line2 ? `<div class="line2 sm-only">${esc(line2)}</div>` : ""}</td>
+    <td class="soft brk sm-hide">${esc(where)}</td><td class="soft brk sm-hide">${esc(step || DASH)}</td>${waited}${ran}</tr>`;
 }
 
 /** The Tests tab: its link shows only where test-slot is set up (run/test-slot.d), so the page is the same as
@@ -406,7 +481,7 @@ function testRow(r) {
 function renderTests() {
   const t = data.tests || { available: false };
   $('.top nav a[data-nav="tests"]').hidden = t.available !== true;
-  const empty = text => `<tr class="empty"><td colspan="4"><div class="empty-state">${text}</div></td></tr>`;
+  const empty = text => `<tr class="empty"><td colspan="6"><div class="empty-state">${text}</div></td></tr>`;
   $("#test-runs").innerHTML = !t.available ? empty("test-slot is not set up on this computer (no ~/.agents/run/test-slot.d).")
     : t.error ? empty("Test queue unreadable.") : t.runs.length ? t.runs.map(testRow).join("") : empty("No active (instrumented) test runs.");
   const on = t.available === true && !t.error;
@@ -414,7 +489,13 @@ function renderTests() {
   $("#test-host").innerHTML = on ? hostStrip(t) : "";
   const h = !on || t.history === undefined ? [] : t.history; // null: unreadable; absent: no observer data at all
   $("#test-history-block").hidden = !(on && (h === null || h.length));
-  $("#test-history").innerHTML = h === null ? `<tr class="empty"><td colspan="3"><div class="empty-state">Run history unreadable (${DASH}).</div></td></tr>` : (h || []).map(testHistoryRow).join("");
+  // a live update keeps the page shown; once that page is gone, start again from the newest run
+  if (!h || testsPage.offset >= h.length) testsPage.offset = testsPage.until = 0;
+  if (h && h.length) fitPage(testsPage, h);
+  else {
+    $("#test-history").innerHTML = h === null ? `<tr class="empty"><td colspan="8"><div class="empty-state">Run history unreadable (${DASH}).</div></td></tr>` : "";
+    $("#t-pager").innerHTML = "";
+  }
 }
 
 function renderSessions() {
@@ -486,7 +567,7 @@ function planRow(p) {
 }
 
 const plansPage = {
-  offset: 0, back_: [], section: "#plans", body: "#plan-list", pager: "#p-pager", attr: "ppage", back: "Previous", forward: "Next",
+  offset: 0, section: "#plans", body: "#plan-list", pager: "#p-pager", attr: "ppage", back: "Previous", forward: "Next",
   row: planRow,
   empty: () => `<tr class="empty"><td colspan="5" class="soft">${data.plans.length ? "No plan matches." : "No plans yet. loop-plan writes them to .cross-review/plans/."}</td></tr>`,
   painted: () => setShares($("#plan-list")),
@@ -1725,24 +1806,32 @@ function apply(payload) {
 async function start() {
   document.querySelectorAll("[data-i]").forEach(el => el.insertAdjacentHTML("afterbegin", ic(el.dataset.i)));
   // filtering goes back to the first page
-  for (const [pg, render, ids, search] of [[hist, () => renderHistory(), ["#f-ws", "#f-skill", "#f-result"], "#f-search"], [plansPage, () => renderPlans(), ["#pf-ws", "#pf-state"], "#pf-search"]]) {
+  for (const [pg, render, ids, search] of [[hist, () => renderHistory(), ["#f-ws", "#f-skill", "#f-result"], "#f-search"], [plansPage, () => renderPlans(), ["#pf-ws", "#pf-state"], "#pf-search"], [testsPage, () => renderTests(), [], null]]) {
     const refilter = () => {
-      pg.offset = 0;
-      pg.back_ = [];
+      pg.offset = pg.until = 0;
       if (data) render();
     };
     for (const id of ids) $(id).addEventListener("change", refilter);
-    $(search).addEventListener("input", refilter);
+    if (search) $(search).addEventListener("input", refilter);
     $(pg.pager).addEventListener("click", e => {
       const a = e.target.closest(`a[data-${pg.attr}]`);
       if (!a || !data) return;
       turnPage(pg, Number(a.getAttribute(`data-${pg.attr}`)));
       render();
     });
+    $(pg.pager).addEventListener("keydown", e => {
+      // a held key repeats on whichever link has the focus now: only a fresh press turns the page
+      if ((e.key === "Enter" || e.key === " ") && e.target.closest(`a[data-${pg.attr}]:not(.off)`)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        e.target.click();
+      }
+    });
   }
   window.addEventListener("resize", () => {
     if (data && $("#sessions").classList.contains("on")) renderHistory();
     if (data && $("#plans").classList.contains("on")) renderPlans();
+    if (data && $("#tests").classList.contains("on")) renderTests();
   });
   document.addEventListener("click", e => {
     const row = e.target.closest("tr[data-go]");

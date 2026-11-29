@@ -844,6 +844,7 @@ try {
   await plansChecks(browser);
   await testSlotChecks(browser);
   await testObservationChecks(browser);
+  await testHistoryPageChecks(browser);
 
   console.log(`dashboard-ui: ok (${dom.active.length} in progress, ${dom.history} of ${sessions.history.length} in history on the first page)`);
   console.log(`screenshots: ${shots}`);
@@ -1378,7 +1379,7 @@ async function testSlotChecks(browser) {
   const rows = [{ pid: 1001, ppid: 1, lstart: "A" }, { pid: 1002, ppid: 1, lstart: "A" }, { pid: 1003, ppid: 1001, lstart: "x" }, { pid: 1004, ppid: 1002, lstart: "x" }];
   const testRuns = () => readTestRuns({ paths: p, processRows: () => rows, step: () => ({ program: "node", script: "./stage.mjs" }) });
   const d = await startDashboard({ root: tsRoot, port: 0, open: false, discoveryFile: null, catalogs, tickMs: 300, testSlot: p, testRuns });
-  const cells = `[...document.querySelectorAll("#test-runs tr")].map(tr => [...tr.cells].map(c => c.textContent.trim()))`;
+  const cells = `[...document.querySelectorAll("#test-runs tr")].map(tr => [...tr.cells].map(c => c.innerText.replace(/\\s+/g, " ").trim()))`;
   try {
     const page = await browser.newPage(1400, 1000);
     await page.goto(`${d.url}#/`);
@@ -1388,19 +1389,22 @@ async function testSlotChecks(browser) {
     await page.evaluate(`document.querySelector('.top nav a[data-nav="tests"]').click()`);
     await page.waitFor(`location.hash === "#/tests" && document.getElementById("tests").classList.contains("on") && document.querySelector('.top nav a[data-nav="tests"]').classList.contains("on") && document.querySelectorAll("#test-runs tr").length === 2`);
     let t = await page.evaluate(cells);
-    assert.equal(t[0][0], "running");
-    assert.equal(t[0][1], "cargo testapp · feature · node ./stage.mjs");
-    assert.equal(t[0][2], "0:20", "waited: frozen at running_at − queued_at");
-    assert.equal(t[1][0], "waiting");
-    assert.equal(t[1][1], "vitestscratch");
-    assert.equal(t[1][3], "—");
-    assert.equal(await page.evaluate(`document.querySelector("#test-runs tr").cells[2].hasAttribute("data-since")`), false);
+    // State · Run · Workspace · Command · Waited · Running
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#tests table.gap th")].map(th => th.innerText.trim())`), ["State", "Run", "Workspace", "Command", "Waited", "Running"]);
+    assert.deepEqual(t[0].slice(0, 5), ["running", "cargo test", "app · feature", "node ./stage.mjs", "0:20"], "waited: frozen at running_at − queued_at");
+    assert.deepEqual(t[1], ["waiting", "vitest", "scratch", "—", t[1][4], "—"]);
+    assert.equal(await page.evaluate(`document.querySelector("#test-runs tr").cells[4].hasAttribute("data-since")`), false);
     await page.screenshot(path.join(shots, "tests-tab-1400.png"));
     const phone = await browser.newPage(390, 844);
     await phone.goto(`${d.url}#/tests`);
     await phone.waitFor(`document.querySelectorAll("#test-runs tr").length === 2`);
     const wide = await phone.evaluate(`(() => { const r = {}; r.w = innerWidth; r.page = document.documentElement.scrollWidth; r.table = document.querySelector("#tests table").getBoundingClientRect().right; r.nav = document.querySelector(".top nav").getBoundingClientRect().right; const l = document.querySelector('.top nav a[data-nav="tests"]'); l.hidden = true; r.pageNoTab = document.documentElement.scrollWidth; l.hidden = false; return r; })()`);
     assert.ok(wide.table <= wide.w + 1, `the Tests table fits a phone: ${JSON.stringify(wide)}`);
+    // a phone hides Workspace and Command and shows them under Run; State and both clocks stay
+    const ph = await phone.evaluate(cells);
+    assert.deepEqual(ph.map(r => r.slice(0, 2)), [["running", "cargo test app · feature · node ./stage.mjs"], ["waiting", "vitest scratch"]]);
+    assert.deepEqual(await phone.evaluate(`[...document.querySelectorAll("#tests table.gap tr")].map(tr => [...tr.cells].map(c => getComputedStyle(c).display !== "none"))`),
+      Array(3).fill([true, true, false, false, true, true]), "header and rows: Workspace and Command hidden");
     // every tab, Tests and Settings included, is on screen (icons only on a phone, the label stays its name)
     const tabs = await phone.evaluate(`[...document.querySelectorAll(".top nav a:not([hidden])")].map(a => ({ nav: a.dataset.nav, right: a.getBoundingClientRect().right, name: a.textContent.trim() }))`);
     assert.deepEqual(tabs.map(t => t.nav), ["sessions", "plans", "tests", "settings"]);
@@ -1414,9 +1418,9 @@ async function testSlotChecks(browser) {
     const first = await page.evaluate(cells);
     await new Promise(r => setTimeout(r, 2200));
     const later = await page.evaluate(cells);
-    assert.equal(later[0][2], first[0][2], "Waited is frozen once running");
-    assert.equal(first[0][2], "0:04");
-    assert.notEqual(later[0][3], first[0][3], "Running advances");
+    assert.equal(later[0][4], first[0][4], "Waited is frozen once running");
+    assert.equal(first[0][4], "0:04");
+    assert.notEqual(later[0][5], first[0][5], "Running advances");
     // nothing running
     fs.rmSync(path.join(p.dir, "1002.json"));
     await page.waitFor(`document.querySelector("#test-runs .empty-state") && document.querySelector("#test-runs .empty-state").textContent === "No active (instrumented) test runs."`);
@@ -1506,7 +1510,7 @@ async function testObservationChecks(browser) {
   });
   const put = doc => fs.writeFileSync(path.join(runRoot, "test-slot.observer.json"), JSON.stringify(doc));
   const hl = (i, o = {}) => JSON.stringify({ v: 1, id: `h${i}`, key: "k", started_at: now - 600 + i, ended_at: now - 500 + i * 60, repo: "app", worktree: "feature", label: "cargo test", wait_s: 12, dur_s: 95, exit: 0, est_mb: 512, peak: { mem_mb: 1228.8, cpu_pct: 230, samples: 9, mem_low: false }, partial: false, heads_total: 0, heads_passed: 0, heads_exact: true, shadow: [], ...o });
-  fs.writeFileSync(path.join(runRoot, "test-slot.history.jsonl"), [hl(1), hl(2, { exit: 101, label: "vitest", repo: "web", worktree: "main", heads_total: 3, heads_passed: 1 }), hl(3, { label: "go test", repo: "svc", peak: null, partial: true, heads_total: 200, heads_passed: 2, heads_exact: false })].join("\n") + "\n");
+  fs.writeFileSync(path.join(runRoot, "test-slot.history.jsonl"), [hl(1, { peak: { mem_mb: 1228.8, cpu_pct: 230, samples: 9, mem_low: true } }), hl(2, { exit: 101, label: "vitest", repo: "web", worktree: "main", heads_total: 3, heads_passed: 1 }), hl(3, { label: "go test", repo: "svc", peak: null, partial: true, heads_total: 200, heads_passed: 2, heads_exact: false })].join("\n") + "\n");
   put(sample());
   const testRuns = () => readTests({ paths: p, processRows: () => rows, step: () => null });
   const d = await startDashboard({ root, port: 0, open: false, discoveryFile: null, catalogs, tickMs: 300, testSlot: p, testRuns });
@@ -1518,28 +1522,33 @@ async function testObservationChecks(browser) {
     await page.goto(`${d.url}#/tests`);
     await page.waitFor(`document.querySelectorAll("#test-runs tr").length === 5 && document.querySelectorAll("#test-history tr").length === 3`);
     let r = await page.evaluate(runs);
-    assert.equal(r[0], "cargo test app · feature CPU 2.1 cores · memory 812 MB now, 1.5 GB peak");
-    assert.equal(r[1], "vitest web · main ≈ 614 MB · 2.0 cores · 0:40 (5 runs) · resource checks: waiting for memory");
-    assert.equal(r[2], "go test svc · main not measured yet");
-    assert.equal(r[3], "pytest tool · main —");
-    assert.equal(r[4], "custom old · main over its budget · stopped");
+    assert.equal(r[0], "cargo test CPU 2.1 cores · memory 812 MB now, 1.5 GB peak");
+    assert.equal(r[1], "vitest ≈ 614 MB · 2.0 cores · 0:40 (5 runs) · resource checks: waiting for memory");
+    assert.equal(r[2], "go test not measured yet");
+    assert.equal(r[3], "pytest —");
+    assert.equal(r[4], "custom over its budget · stopped");
     assert.match(await page.evaluate(`document.querySelector("#test-runs tr:nth-child(2) .usage span").title`), /observation only.*nothing is admitted/);
     assert.equal(await page.evaluate(strip), "Memory headroom ≈ 2.8 GB Pressure Warning Idle cores 9.3 of 14 Swap-out 0 pages/s VM processes 2 · 1.4 cores · 1.4 GB (all VM work, not this run)");
     assert.equal(await page.evaluate(`document.getElementById("test-observer").hidden`), true);
+    // Run · Workspace · Waited · Ran · Peak memory · Peak CPU · Ended · Exit; a note under Run only when there is one
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#test-history-block th")].map(th => th.innerText.trim())`), ["Run", "Workspace", "Waited", "Ran", "Peak memory", "Peak CPU", "Ended", "Exit"]);
     const h = await page.evaluate(hist);
-    assert.equal(h[0][0], "go test svc · feature · waited 0:12 · ran 1:35 · peak —, — · partial · at least 2 of at least 200 waiting heads passed resource checks");
-    assert.equal(h[1][0], "vitest web · main · waited 0:12 · ran 1:35 · peak 1.2 GB, 2.3 cores · 1 of 3 waiting heads passed resource checks");
-    assert.equal(h[1][2], "101");
+    for (const row of h) assert.match(row[6], /^\d+ min ago$/);
+    assert.deepEqual(h.map(row => row.filter((_, i) => i !== 6)), [
+      ["go test partial · at least 2 of at least 200 waiting heads passed resource checks", "svc · feature", "0:12", "1:35", "—", "—", "0"],
+      ["vitest 1 of 3 waiting heads passed resource checks", "web · main", "0:12", "1:35", "1.2 GB", "2.3 cores", "101"],
+      ["cargo test", "app · feature", "0:12", "1:35", "at least 1.2 GB", "2.3 cores", "0"],
+    ]);
     assert.equal(await page.evaluate(`document.querySelector("#test-history tr:nth-child(2) td:last-child .bad") !== null`), true, "a non-zero exit is marked");
-    assert.equal(h[2][0], "cargo test app · feature · waited 0:12 · ran 1:35 · peak 1.2 GB, 2.3 cores");
-    assert.equal(h[2][2], "0");
+    assert.equal(await page.evaluate(`document.querySelector("#test-history tr:nth-child(3) td").innerText.trim()`), "cargo test", "an ordinary run is one line");
+    assert.equal(await page.evaluate(`document.getElementById("t-pager").innerText.trim()`), "", "three runs fit: no pager");
     await page.screenshot(path.join(shots, "tests-observed-1400.png"));
     // other numbers give other text; a passed decision says under which assumption; a real zero is 0.0, not a dash
     put(sample({ cpu: 0, mem: 2048, peak: 2048, idle: 0, avail: 512, passed: true }));
     await page.waitFor(`/2\\.0 GB now/.test(document.querySelector("#test-runs tr").cells[1].innerText)`);
     r = await page.evaluate(runs);
-    assert.equal(r[0], "cargo test app · feature CPU 0.0 cores · memory 2.0 GB now, 2.0 GB peak");
-    assert.equal(r[1], "vitest web · main ≈ 614 MB · 2.0 cores · 0:40 (5 runs) · resource checks passed (if both repos were eligible)");
+    assert.equal(r[0], "cargo test CPU 0.0 cores · memory 2.0 GB now, 2.0 GB peak");
+    assert.equal(r[1], "vitest ≈ 614 MB · 2.0 cores · 0:40 (5 runs) · resource checks passed (if both repos were eligible)");
     assert.match(await page.evaluate(strip), /^Memory headroom ≈ 512 MB Pressure Warning Idle cores 0\.0 of 14 /);
     // missing figures are a dash; a lower bound says so; a partial run is marked
     const low = sample();
@@ -1551,7 +1560,7 @@ async function testObservationChecks(browser) {
     low.vm = { n: 0, cpu_pct: null, mem_mb: null, mem_low: false };
     put(low);
     await page.waitFor(`/partial/.test(document.querySelector("#test-runs tr").cells[1].innerText)`);
-    assert.equal((await page.evaluate(runs))[0], "cargo test app · feature CPU — · memory — now, at least 700 MB peak · partial");
+    assert.equal((await page.evaluate(runs))[0], "cargo test CPU — · memory — now, at least 700 MB peak · partial");
     assert.equal(await page.evaluate(strip), "Memory headroom ≈ 2.8 GB Pressure Warning Idle cores — Swap-out —");
     // phone and tablet: nothing wider than the screen
     for (const [w, hgt, name] of [[390, 844, "390"], [768, 1024, "768"]]) {
@@ -1570,19 +1579,336 @@ async function testObservationChecks(browser) {
     await page.waitFor(`!document.getElementById("test-observer").hidden`);
     assert.match(await page.evaluate(`document.getElementById("test-observer").innerText`), /Resource observer is not running/);
     r = await page.evaluate(runs);
-    assert.equal(r[0], "cargo test app · feature figures are stale");
-    assert.equal(r[1], "vitest web · main");
+    assert.equal(r[0], "cargo test figures are stale");
+    assert.equal(r[1], "vitest");
     assert.equal(await page.evaluate(strip), "");
     assert.equal((await page.evaluate(hist)).length, 3, "history does not depend on the observer");
     // no observer file at all
     fs.rmSync(path.join(runRoot, "test-slot.observer.json"));
-    await page.waitFor(`document.querySelector("#test-runs tr").cells[1].innerText.replace(/\\s+/g, " ").trim() === "cargo test app · feature"`);
+    await page.waitFor(`document.querySelector("#test-runs tr").cells[1].innerText.replace(/\\s+/g, " ").trim() === "cargo test"`);
     // an empty queue with a running observer: no strip figures, one line instead, history still there
     for (const f of fs.readdirSync(p.dir)) fs.rmSync(path.join(p.dir, f));
     put({ ...sample(), host: null, vm: null, runs: [], waiters: [], shadow: null });
     await page.waitFor(`document.querySelector("#test-runs .empty-state") && document.getElementById("test-host").innerText.trim() === "Machine figures appear while a test runs." && document.getElementById("test-observer").hidden`);
     assert.equal((await page.evaluate(hist)).length, 3);
     await page.screenshot(path.join(shots, "tests-observed-idle-1400.png"));
+  } finally {
+    await d.close();
+  }
+}
+
+// ---------- Tests tab: Recent runs in pages that fit the window, long names on phone and tablet ----------
+
+async function testHistoryPageChecks(browser) {
+  const root = path.join(tmp, "page-root");
+  fs.mkdirSync(path.join(root, "quarry", ".cross-review", "sessions"), { recursive: true });
+  const p = testSlotPaths({ CROSS_REVIEW_AGENTS_DIR: path.join(tmp, "page-agents") });
+  fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(p.lock, "");
+  const histFile = path.join(path.dirname(p.dir), "test-slot.history.jsonl");
+  const now = Math.floor(Date.now() / 1000);
+  // invented names with no place to break them
+  const longWt = "invented-worktree-with-a-very-long-name-that-has-no-spaces-0123456789";
+  const longScript = "tools/an-invented-script-path-that-keeps-going/without-any-break-at-all.mjs";
+  fs.writeFileSync(path.join(p.dir, "3001.json"), JSON.stringify({ v: 1, pstart: "A", pid: 3001, state: "running", queued_at: now - 30, running_at: now - 20, payload: 3002, label: "vitest", repo: "atlas", worktree: longWt }));
+  const rows = [{ pid: 3001, ppid: 1, stat: "S", lstart: "A" }, { pid: 3002, ppid: 3001, stat: "S", lstart: "x" }];
+  // the newest run carries ordinary figures that are wide on a phone: a lower bound and minutes ago
+  const line = i => JSON.stringify({ v: 1, id: `p${i}`, key: "k", started_at: now - 4270 + i * 60, ended_at: now - 4260 + i * 60, repo: "atlas", worktree: i % 2 ? longWt : "main", label: `playwright-${i}`, wait_s: 3, dur_s: 50, exit: 0, est_mb: null, peak: { mem_mb: i === 60 ? 11571 : 500, cpu_pct: 150, samples: 4, mem_low: i === 60 }, partial: false, heads_total: 0, heads_passed: 0, heads_exact: true, shadow: [] });
+  const writeRuns = n => fs.writeFileSync(histFile, Array.from({ length: n }, (_, i) => line(i + 1)).join("\n") + "\n");
+  writeRuns(60);
+  const testRuns = () => readTests({ paths: p, processRows: () => rows, step: () => ({ program: "node", script: longScript }) });
+  const d = await startDashboard({ root, port: 0, open: false, discoveryFile: null, catalogs, tickMs: 300, testSlot: p, testRuns });
+  const pageOf = pg => pg.evaluate(`(() => {
+    const span = document.querySelector("#t-pager span");
+    return { range: span ? span.textContent : "", rows: document.querySelectorAll("#test-history tr").length,
+      first: document.querySelector("#test-history tr td") ? document.querySelector("#test-history tr td").innerText.split("\\n")[0] : "",
+      scrolls: document.documentElement.scrollHeight > window.innerHeight + 1,
+      older: !!document.querySelector('#t-pager a[data-tpage="1"]:not(.off)') };
+  })()`);
+  let pg;
+  // a live update that changes only the figures: every run waited `w` seconds
+  const refigure = async (pg2, w) => {
+    fs.writeFileSync(histFile, fs.readFileSync(histFile, "utf8").replace(/"wait_s":\d+/g, `"wait_s":${w}`));
+    await pg2.waitFor(`document.querySelector("#test-history tr").cells[2].innerText === "0:${String(w).padStart(2, "0")}"`);
+  };
+  const click = (p2, dir) => p2.evaluate(`document.querySelector('#t-pager a[data-tpage="${dir}"]').click()`);
+  try {
+    const page = await browser.newPage(1400, 1000);
+    await page.goto(`${d.url}#/tests`);
+    await page.waitFor(`/ of 60$/.test((document.querySelector("#t-pager span") || {}).textContent || "")`);
+    // every page fits and the next one continues where it stopped; the last shows exactly what is left
+    const seen = [];
+    for (let guard = 0; guard < 30; guard++) {
+      const pg = await pageOf(page);
+      assert.equal(pg.scrolls, false, `page ${pg.range} fits the window`);
+      const [from, to] = pg.range.replace(/ of 60$/, "").split("–").map(Number);
+      assert.equal(from, seen.length ? seen[seen.length - 1][1] + 1 : 1, `pages continue: ${JSON.stringify(seen)} then ${pg.range}`);
+      assert.equal(pg.rows, to - from + 1);
+      seen.push([from, to]);
+      if (!pg.older) break;
+      await click(page, 1);
+    }
+    assert.ok(seen[0][1] > 3, `a tall window shows more than three runs: ${JSON.stringify(seen)}`);
+    assert.equal(seen[seen.length - 1][1], 60);
+    assert.ok(seen.length >= 2, JSON.stringify(seen));
+    await click(page, -1);
+    assert.equal((await pageOf(page)).range, `${seen[seen.length - 2][0]}–${seen[seen.length - 2][1]} of 60`, "Newer comes back to the same runs");
+    await page.screenshot(path.join(shots, "tests-pages-1400.png"), { fullPage: false }); // a full-page capture resizes the window
+    // back to page 2, one page at a time: a live update keeps the page; a new run only shifts the count
+    for (let k = seen.length - 3; k >= 1; k--) {
+      await click(page, -1);
+      assert.equal((await pageOf(page)).range, `${seen[k][0]}–${seen[k][1]} of 60`);
+    }
+    // the pager works from the keyboard: a fresh Enter or Space turns the page, a held key does not, the focus stays
+    assert.ok(seen.length >= 5, `enough pages for the keyboard walk: ${JSON.stringify(seen)}`);
+    const press = async (key, code, vk) => { for (const type of ["keyDown", "keyUp"]) await page.call("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: vk }); };
+    const at = (r, total) => page.waitFor(`document.querySelector("#t-pager span").textContent === "${r[0]}–${r[1]} of ${total}"`);
+    await page.evaluate(`document.querySelector('#t-pager a[data-tpage="1"]').focus()`);
+    assert.equal(await page.evaluate(`document.activeElement === document.querySelector('#t-pager a[data-tpage="1"]')`), true, "Older takes focus");
+    await press("Enter", "Enter", 13);
+    await at(seen[2], 60);
+    assert.equal(await page.evaluate(`document.activeElement.getAttribute("data-tpage")`), "1", "focus stays on Older");
+    await press(" ", "Space", 32);
+    await at(seen[3], 60);
+    await page.evaluate(`document.querySelector('#t-pager a[data-tpage="-1"]').focus()`);
+    for (let k = 2; k >= 1; k--) {
+      await press("Enter", "Enter", 13);
+      await at(seen[k], 60);
+    }
+    await page.call("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, autoRepeat: true });
+    await page.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    await new Promise(r => setTimeout(r, 300));
+    assert.equal((await pageOf(page)).range, `${seen[1][0]}–${seen[1][1]} of 60`, "a held Enter does not turn the page again");
+    fs.appendFileSync(histFile, line(61) + "\n");
+    await page.waitFor(`/ of 61$/.test(document.querySelector("#t-pager span").textContent)`);
+    assert.equal((await pageOf(page)).range.split("–")[0], String(seen[1][0]), "the page stays where it was");
+    assert.equal(await page.evaluate(`document.activeElement.getAttribute("data-tpage")`), "-1", "the live repaint keeps the focus");
+    // a resize between turns: Newer shows the runs right before the page, measured for the window as it is now
+    const startOf = async () => Number((await pageOf(page)).range.split("–")[0]);
+    await click(page, 1);
+    await click(page, 1);
+    const inner = await startOf();
+    assert.equal(inner, seen[3][0]);
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 700, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`document.querySelectorAll("#test-history tr").length < ${seen[3][1] - seen[3][0] + 1}`);
+    assert.equal((await pageOf(page)).scrolls, false, "the resized page fits");
+    assert.equal(await startOf(), inner, "a resize keeps the first run shown");
+    await click(page, -1);
+    pg = await pageOf(page);
+    assert.equal(Number(pg.range.split("–")[1].split(" ")[0]), inner - 1, `Newer after a resize ends right before run ${inner}: ${pg.range}`);
+    assert.equal(pg.scrolls, false);
+    await refigure(page, 5);
+    assert.equal((await pageOf(page)).range, pg.range, "a live update keeps the page Newer measured");
+    await click(page, 1);
+    assert.equal(await startOf(), inner, "and Older comes back to it");
+    // the same from a last page of one run: four full pages at 1000px and one run more
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`innerHeight === 1000`);
+    let total = 48;
+    writeRuns(total);
+    await page.waitFor(`/ of ${total}$/.test(document.querySelector("#t-pager span").textContent)`);
+    for (let k = 0; k < 20 && await page.evaluate(`!!document.querySelector('#t-pager a[data-tpage="-1"]:not(.off)')`); k++) await click(page, -1);
+    for (let k = 0; k < 20 && (await pageOf(page)).older; k++) await click(page, 1);
+    // drop the oldest runs but one of this last page: the pages before it stay as they are
+    const extra = (await pageOf(page)).rows - 1;
+    fs.writeFileSync(histFile, Array.from({ length: total - extra }, (_, k) => line(k + 1 + extra)).join("\n") + "\n");
+    total -= extra;
+    await page.waitFor(`/ of ${total}$/.test(document.querySelector("#t-pager span").textContent)`);
+    pg = await pageOf(page);
+    assert.deepEqual([pg.rows, pg.range, pg.older], [1, `${total}–${total} of ${total}`, false], "a last page of one run");
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 700, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`innerHeight === 700`);
+    assert.equal((await pageOf(page)).range, `${total}–${total} of ${total}`, "a resize keeps the one run");
+    await click(page, -1);
+    assert.equal(Number((await pageOf(page)).range.split("–")[1].split(" ")[0]), total - 1, "Newer from the last page ends right before it");
+    await click(page, 1);
+    assert.equal((await pageOf(page)).range, `${total}–${total} of ${total}`, "and Older comes back to it");
+    // a taller window near the start: Newer may reach the first run, and still ends right before the page it left
+    await click(page, -1);
+    for (let k = 0; k < 20 && await page.evaluate(`!!document.querySelector('#t-pager a[data-tpage="-1"]:not(.off)')`); k++) await click(page, -1);
+    await click(page, 1);
+    const second = await startOf();
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`innerHeight === 1000`);
+    await click(page, -1);
+    pg = await pageOf(page);
+    assert.equal(pg.range, `1–${second - 1} of ${total}`, "Newer to the first run ends right before the page it left");
+    await refigure(page, 6);
+    assert.equal((await pageOf(page)).range, `1–${second - 1} of ${total}`, "a live update keeps that end");
+    await click(page, 1);
+    assert.equal(await startOf(), second, "and Older comes back to it");
+    // that end belongs to the list it was measured on: one run more and back drops it for good
+    await click(page, -1);
+    assert.equal((await pageOf(page)).range, `1–${second - 1} of ${total}`);
+    const listed = fs.readFileSync(histFile, "utf8");
+    // written whole (a rewrite in place can be read empty for a moment, which resets the page)
+    const restore = () => {
+      fs.writeFileSync(`${histFile}.tmp`, listed);
+      fs.renameSync(`${histFile}.tmp`, histFile);
+    };
+    fs.appendFileSync(histFile, line(total + extra + 1) + "\n");
+    await page.waitFor(`/ of ${total + 1}$/.test(document.querySelector("#t-pager span").textContent)`);
+    const grown = (await pageOf(page)).range;
+    restore();
+    await page.waitFor(`/ of ${total}$/.test(document.querySelector("#t-pager span").textContent)`);
+    assert.equal((await pageOf(page)).range, grown.replace(/ of \d+$/, ` of ${total}`), "the old end does not come back with the old length");
+    // the same while another tab is open: a saved end again (page 2 at 700px, Newer at 1000px)
+    const size = async h => {
+      await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: h, deviceScaleFactor: 1, mobile: false });
+      await page.waitFor(`innerHeight === ${h}`);
+    };
+    await size(700);
+    await click(page, 1);
+    const again = await startOf();
+    await size(1000);
+    await click(page, -1);
+    assert.equal((await pageOf(page)).range, `1–${again - 1} of ${total}`);
+    await page.evaluate(`location.hash = "#/"`);
+    await page.waitFor(`document.getElementById("sessions").classList.contains("on")`);
+    fs.appendFileSync(histFile, line(total + extra + 1) + "\n");
+    await page.waitFor(`/ of ${total + 1}$/.test(document.querySelector("#t-pager span").textContent)`);
+    restore();
+    await page.waitFor(`/ of ${total}$/.test(document.querySelector("#t-pager span").textContent)`);
+    await page.evaluate(`location.hash = "#/tests"`);
+    await page.waitFor(`document.getElementById("tests").classList.contains("on")`);
+    assert.equal((await pageOf(page)).range, grown.replace(/ of \d+$/, ` of ${total}`), "nor while Tests was hidden");
+    // a saved end two runs from the top: the first page holds those two, not a third from the page left
+    const full = Number((await pageOf(page)).range.split("–")[1].split(" ")[0]);
+    // the window height where the first page holds two runs more
+    let tall = 1000;
+    for (; tall < 1300 && (await pageOf(page)).range.split(" ")[0] !== `1–${full + 2}`; tall += 4) {
+      await size(tall + 4);
+      await new Promise(r => setTimeout(r, 60)); // the resize handler repaints after the new size
+    }
+    assert.equal((await pageOf(page)).range.split(" ")[0], `1–${full + 2}`, "a window with room for two runs more");
+    await click(page, 1);
+    assert.equal(await startOf(), full + 3, "two rows more room: the second page starts two runs later");
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`innerHeight === 1000`);
+    await click(page, -1);
+    assert.equal((await pageOf(page)).range, `3–${full + 2} of ${total}`);
+    await click(page, -1);
+    assert.equal((await pageOf(page)).range, `1–2 of ${total}`, "two runs before the saved end: a page of two");
+    await click(page, 1);
+    assert.equal((await pageOf(page)).range, `3–${full + 2} of ${total}`, "and Older comes back to the page it left");
+    // a window the queue nearly fills still shows three runs
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 380, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`document.querySelectorAll("#test-history tr").length === 3`);
+    // a live repaint keeps the focus on the pager without scrolling the page back to it
+    await page.evaluate(`(() => { document.querySelector('#t-pager a:not(.off)').focus({ preventScroll: true }); window.scrollTo(0, 0); })()`);
+    assert.ok(await page.evaluate(`document.documentElement.scrollHeight > innerHeight + 50`), "the page scrolls at this height");
+    fs.appendFileSync(histFile, line(total + 1) + "\n");
+    await page.waitFor(`/ of ${total + 1}$/.test(document.querySelector("#t-pager span").textContent)`);
+    assert.deepEqual(await page.evaluate(`[window.scrollY, document.getElementById("t-pager").contains(document.activeElement)]`), [0, true], "no scroll, focus kept");
+    // runs that fill the window exactly without the pager: all shown, no pager (user decision 2026-11-30)
+    writeRuns(12);
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 2000, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`/ of 12$/.test((document.querySelector("#t-pager span") || {}).textContent || "") || !document.querySelector("#t-pager span")`);
+    for (let k = 0; k < 20 && await page.evaluate(`!!document.querySelector('#t-pager a[data-tpage="-1"]:not(.off)')`); k++) await click(page, -1);
+    await page.waitFor(`document.querySelectorAll("#test-history tr").length === 12 && !document.querySelector("#t-pager span")`);
+    // the content's own height (scrollHeight is the window's while the content is shorter)
+    const exact = await page.evaluate(`Math.ceil(document.querySelector("#tests").closest("main").getBoundingClientRect().bottom + parseFloat(getComputedStyle(document.body).paddingBottom))`);
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: exact, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`innerHeight === ${exact}`);
+    await new Promise(r => setTimeout(r, 300));
+    pg = await pageOf(page);
+    assert.deepEqual([pg.rows, pg.range, pg.scrolls], [12, "", false], `12 runs fit ${exact}px without a pager`);
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: exact - 120, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`/ of 12$/.test((document.querySelector("#t-pager span") || {}).textContent || "")`);
+    assert.equal((await pageOf(page)).scrolls, false, "less room: the pager comes back and still fits");
+    writeRuns(61);
+    await page.call("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor(`/ of 61$/.test((document.querySelector("#t-pager span") || {}).textContent || "")`);
+    // the list shrinks below the page shown: back to its start, no pager when it fits
+    await click(page, 1);
+    writeRuns(4);
+    await page.waitFor(`document.querySelectorAll("#test-history tr").length === 4`);
+    pg = await pageOf(page);
+    assert.deepEqual([pg.range, pg.first], ["", "playwright-4"]);
+    // from an older page to an unreadable history and back to a short one
+    writeRuns(60);
+    await page.waitFor(`/ of 60$/.test((document.querySelector("#t-pager span") || {}).textContent || "")`);
+    await click(page, 1);
+    await page.waitFor(`!/^1–/.test(document.querySelector("#t-pager span").textContent)`);
+    fs.rmSync(histFile);
+    fs.mkdirSync(histFile);
+    await page.waitFor(`/Run history unreadable/.test(document.getElementById("test-history").innerText)`);
+    assert.equal(await page.evaluate(`document.getElementById("t-pager").innerText.trim()`), "", "no pager for an unreadable history");
+    assert.equal(await page.evaluate(`document.querySelector("#test-history td").colSpan`), 8);
+    fs.rmdirSync(histFile);
+    writeRuns(4);
+    await page.waitFor(`document.querySelectorAll("#test-history tr").length === 4`);
+    pg = await pageOf(page);
+    assert.deepEqual([pg.range, pg.first], ["", "playwright-4"], "starts at the newest run again");
+    // an empty history hides the block
+    fs.writeFileSync(histFile, "");
+    await page.waitFor(`document.getElementById("test-history-block").hidden`);
+    writeRuns(60);
+
+    // tablet: every column shows and long names wrap; phone: secondary columns fold under Run
+    const shown = `(sel => [...document.querySelectorAll(sel)].map(tr => [...tr.cells].map(c => getComputedStyle(c).display !== "none")))`;
+    for (const [w, hgt] of [[768, 1024], [390, 844]]) {
+      const small = await browser.newPage(w, hgt);
+      await small.goto(`${d.url}#/tests`);
+      await small.waitFor(`/ of 60$/.test((document.querySelector("#t-pager span") || {}).textContent || "") && document.querySelectorAll("#test-runs tr").length === 1`);
+      const m = await small.evaluate(`(() => ({ w: innerWidth, page: document.documentElement.scrollWidth, right: Math.max(...[...document.querySelectorAll("#tests table")].map(e => e.getBoundingClientRect().right)) }))()`);
+      assert.ok(m.page <= m.w + 1 && m.right <= m.w + 1, `long names fit ${w}px: ${JSON.stringify(m)}`);
+      const active = await small.evaluate(`${shown}("#tests table.gap tr")`);
+      const hist = await small.evaluate(`${shown}("#test-history-block tr")`);
+      const phoneLines = await small.evaluate(`[...document.querySelectorAll("#tests .sm-only")].filter(e => getComputedStyle(e).display !== "none").length`);
+      const run1 = await small.evaluate(`document.querySelector("#test-runs tr").cells[1].innerText.replace(/\\s+/g, " ").trim()`);
+      const hist1 = await small.evaluate(`document.querySelector("#test-history tr").cells[0].innerText.replace(/\\s+/g, " ").trim()`);
+      if (w === 768) {
+        for (const r of active) assert.deepEqual(r, Array(6).fill(true));
+        for (const r of hist) assert.deepEqual(r, Array(8).fill(true));
+        assert.equal(phoneLines, 0, "no phone lines on a tablet");
+        assert.equal(run1, "vitest");
+      } else {
+        for (const r of active) assert.deepEqual(r, [true, true, false, false, true, true]);
+        for (const r of hist) assert.deepEqual(r, [true, false, false, true, true, false, true, true]);
+        assert.equal(run1, `vitest atlas · ${longWt} · node ${longScript}`);
+        assert.equal(hist1, "playwright-60 atlas · main · waited 0:03 · 1.5 cores");
+        assert.deepEqual(await small.evaluate(`[...document.querySelector("#test-history tr").cells].filter(c => getComputedStyle(c).display !== "none").map(c => c.innerText.replace(/\\s+/g, " ").trim()).slice(2)`), ["at least 11.3 GB", "11 min ago", "0"]);
+      }
+      await small.screenshot(path.join(shots, `tests-pages-${w}.png`));
+    }
+    // tablet, rows of mixed widths and notes: each page fits after Older, Newer and a live repaint of figures only.
+    // A rare very long worktree among the rows not shown widens the Workspace column while a page is measured;
+    // without checking the page as painted, these pages overflowed by up to 86px.
+    const mixed = (n, wait) => fs.writeFileSync(histFile, Array.from({ length: n }, (_, k) => {
+      const i = k + 1, heads = i % 5 === 0;
+      return JSON.stringify({ ...JSON.parse(line(i)), worktree: i % 13 === 0 ? longWt : i % 2 ? "a-medium-invented-worktree" : "another-medium-sized-invented-branch-name",
+        label: i % 4 ? "vitest" : "playwright", wait_s: wait + i, dur_s: 50 + i, peak: { mem_mb: 300 + i * 37, cpu_pct: 150, samples: 4, mem_low: i % 6 === 0 },
+        heads_total: heads ? 200 : 0, heads_passed: 2, heads_exact: !heads });
+    }).join("\n") + "\n");
+    mixed(80, 3);
+    // an empty queue leaves the room to the runs: no page is held at the three-run minimum
+    fs.rmSync(path.join(p.dir, "3001.json"));
+    const tab = await browser.newPage(768, 1000);
+    await tab.goto(`${d.url}#/tests`);
+    await tab.waitFor(`/ of 80$/.test((document.querySelector("#t-pager span") || {}).textContent || "")`);
+    const waitedCell = `document.querySelector("#test-history tr").cells[2].innerText`;
+    let turn = 0;
+    const step = async dir => {
+      await click(tab, dir);
+      const r = await pageOf(tab);
+      // a page held at the three-run minimum may scroll (the plan's one exception)
+      assert.ok(!r.scrolls || r.rows === 3, `tablet page ${r.range} fits after ${dir > 0 ? "Older" : "Newer"}`);
+      // the Waited column is monospaced: the new figures keep its width
+      const was = await tab.evaluate(waitedCell);
+      mixed(80, ++turn % 2 ? 4 : 3);
+      await tab.waitFor(`${waitedCell} !== ${JSON.stringify(was)}`);
+      const after = await pageOf(tab);
+      assert.equal(after.range, r.range, "a live repaint of figures keeps the whole page");
+      assert.ok(!after.scrolls || after.rows === 3, `tablet page ${after.range} still fits after a live repaint`);
+    };
+    // every page, older and back, in two window heights
+    for (const height of [1000, 850]) {
+      await tab.call("Emulation.setDeviceMetricsOverride", { width: 768, height, deviceScaleFactor: 1, mobile: false });
+      await tab.waitFor(`innerHeight === ${height}`);
+      for (let k = 0; k < 40 && (await pageOf(tab)).older; k++) await step(1);
+      for (let k = 0; k < 40 && await tab.evaluate(`!!document.querySelector('#t-pager a[data-tpage="-1"]:not(.off)')`); k++) await step(-1);
+    }
   } finally {
     await d.close();
   }

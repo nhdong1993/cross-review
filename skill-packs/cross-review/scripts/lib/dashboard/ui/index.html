@@ -135,17 +135,18 @@
   <p class="note" id="test-observer" hidden>Resource observer is not running — figures and estimates are unavailable. Setup is in the agent-rules README (<code>bin/test-slot-usage</code>).</p>
   <div id="test-host"></div>
   <table class="gap">
-    <thead><tr><th class="w-state">State</th><th>Run</th><th class="num w-for">Waited</th><th class="num w-for">Running</th></tr></thead>
+    <thead><tr><th class="w-state">State</th><th>Run</th><th class="sm-hide">Workspace</th><th class="sm-hide">Command</th><th class="num w-for">Waited</th><th class="num w-for">Running</th></tr></thead>
     <tbody id="test-runs"></tbody>
   </table>
+  <p class="sub small">Defaults for the queue (workers, wait, kill grace) are under <a href="#/settings">Settings → Testing</a>.</p>
   <div id="test-history-block" hidden>
     <h2>Recent runs</h2>
     <table>
-      <thead><tr><th>Run</th><th class="num w-for">Ended</th><th class="num w-exit">Exit</th></tr></thead>
+      <thead><tr><th>Run</th><th class="sm-hide">Workspace</th><th class="num nw sm-hide">Waited</th><th class="num nw">Ran</th><th class="num">Peak memory</th><th class="num sm-hide">Peak CPU</th><th class="num w-for">Ended</th><th class="num w-exit">Exit</th></tr></thead>
       <tbody id="test-history"></tbody>
     </table>
+    <div class="pager" id="t-pager"></div>
   </div>
-  <p class="sub small">Defaults for the queue (workers, wait, kill grace) are under <a href="#/settings">Settings → Testing</a>.</p>
 </section>
 
 <section id="settings" class="view">
