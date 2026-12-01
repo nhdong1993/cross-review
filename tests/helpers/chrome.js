@@ -17,6 +17,39 @@ export function findChrome() {
   return candidates.find(p => fs.existsSync(p)) || null;
 }
 
+/** The started browser's DevTools socket, open; rejects when it exits, cannot start, or is not ready within 20 s. */
+async function connect(child) {
+  let err = "";
+  let timer;
+  // one deadline for both steps: the advertised URL, then the socket's handshake
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Chrome was not ready within 20 s: ${err}`)), 20000); });
+  // a step that fails after the deadline won must not become an unhandled rejection
+  const step = p => (p.catch(() => {}), Promise.race([p, deadline]));
+  try {
+    const wsUrl = await step(new Promise((resolve, reject) => {
+      child.stderr.on("data", d => {
+        err += d;
+        const m = err.match(/DevTools listening on (ws:\/\/\S+)/);
+        if (m) resolve(m[1]);
+      });
+      child.on("exit", code => reject(new Error(`Chrome exited ${code}: ${err}`)));
+      // a binary the system cannot start (no such file, not executable): a rejection, so callers clean up
+      child.on("error", reject);
+    }));
+    const ws = new WebSocket(wsUrl);
+    await step(new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = () => reject(new Error(`Chrome's DevTools socket did not open: ${wsUrl}`));
+    })).catch(e => {
+      ws.close();
+      throw e;
+    });
+    return ws;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Start Chrome; resolves to { newPage(width, height), close() }. */
 export async function launchChrome(bin, userDataDir) {
   const child = spawn(bin, [
@@ -26,21 +59,19 @@ export async function launchChrome(bin, userDataDir) {
     "--use-mock-keychain", "--password-store=basic",
     "--remote-debugging-port=0", `--user-data-dir=${userDataDir}`, "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] });
-  const wsUrl = await new Promise((resolve, reject) => {
-    let err = "";
-    const timer = setTimeout(() => reject(new Error(`Chrome did not start: ${err}`)), 20000);
-    child.stderr.on("data", d => {
-      err += d;
-      const m = err.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[1]);
-      }
-    });
-    child.on("exit", code => reject(new Error(`Chrome exited ${code}: ${err}`)));
-  });
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  // the caller gets no handle until the DevTools socket opens, so a start that fails before then
+  // stops its own child: otherwise a stalled browser outlives the test and holds its slot
+  const exited = new Promise(r => child.once("exit", r));
+  let ws;
+  try {
+    ws = await connect(child);
+  } catch (e) {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await exited;
+    }
+    throw e;
+  }
   let seq = 0;
   const pending = new Map();
   ws.onmessage = ev => {

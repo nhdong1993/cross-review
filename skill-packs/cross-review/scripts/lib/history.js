@@ -35,6 +35,8 @@ export function archiveSession(sessionDir, { finalized }) {
     // only an effort the runner recorded at launch: one inferred from the request could be wrong
     ...(s.effortRecorded ? { effort: s.effort } : {}),
     reviewer: s.reviewer,
+    // the MCP client that ran it, for the History row's chips; the CLI records none
+    ...(s.caller ? { caller: s.caller } : {}),
     reviewerSeconds: s.reviewerSeconds,
     createdAt: s.createdAt,
     endedAt: parsed.state.ended_at || null,
@@ -69,6 +71,8 @@ export function archiveSession(sessionDir, { finalized }) {
 const str = v => typeof v === "string";
 const num = v => typeof v === "number" && Number.isFinite(v);
 const numOrNull = v => v === null || num(v);
+/** A caller as the dashboard model gives it: {name, title or null}. */
+const validCaller = c => Boolean(c) && typeof c === "object" && str(c.name) && (c.title === null || str(c.title));
 
 /** A record exactly as archiveSession writes it; anything else is skipped. */
 export function validRecord(r) {
@@ -76,8 +80,9 @@ export function validRecord(r) {
     && str(r.workspace) && path.isAbsolute(r.workspace) && str(r.id) && str(r.skill) && str(r.title)
     && str(r.issues) && str(r.reviewer) && STATES.has(r.state) && num(r.rounds) && num(r.issueCount)
     && num(r.reviewerSeconds) && numOrNull(r.createdAt) && numOrNull(r.endedAt) && (r.model === null || str(r.model))
-    // effort came later: a summary written before it has none
-    && (r.effort === undefined || r.effort === null || str(r.effort));
+    // effort and caller came later: a summary written before them has none
+    && (r.effort === undefined || r.effort === null || str(r.effort))
+    && (r.caller === undefined || validCaller(r.caller));
 }
 
 /** Every valid record under its own name, <history_key>.json; throws when the folder cannot be listed. */
@@ -87,6 +92,8 @@ export function loadHistory(dir = historyDir()) {
     if (!name.endsWith(".json")) continue;
     try {
       const r = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+      // a damaged caller costs the row its chips, never the row
+      if (r && typeof r === "object" && Object.hasOwn(r, "caller") && !validCaller(r.caller)) delete r.caller;
       // a copy under another name (a backup, a sync conflict) would list one session twice
       if (validRecord(r) && name === `${r.history_key}.json`) records.push(r);
     } catch {}

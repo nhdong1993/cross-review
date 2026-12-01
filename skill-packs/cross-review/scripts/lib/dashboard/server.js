@@ -924,7 +924,7 @@ export async function startDashboard({
     const p = watcher.snapshot();
     const callers = new Map();
     let without = 0;
-    // archived summaries keep no caller: they would all count as an unknown agent
+    // only sessions with their details: older archived summaries keep no caller and would all count as an unknown agent
     const sessions = [...p.active, ...p.history.filter(s => !s.archived)];
     for (const s of sessions) {
       if (!s.caller) {

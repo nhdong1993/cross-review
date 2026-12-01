@@ -1759,6 +1759,62 @@ test("archive: a session's row survives removing its whole worktree; live wins w
   });
 });
 
+test("archive: caller kept in the summary, as live; none written without one", async () => {
+  const { archiveSession } = await import("../skill-packs/cross-review/scripts/lib/history.js");
+  await withHome(async hist => {
+    const root = mk("archive-caller");
+    const ws = path.join(root, "wt", "child");
+    const caller = { name: "claude-code", title: "Claude Code", version: "2.0.0" };
+    const withCaller = writeSession(path.join(ws, ".cross-review", "sessions"), "review-impl-20261015-811", {
+      skill: "review-impl", created: nowS() - 600, inputs: ["## USER_REQUEST\nAn invented change with a caller.\n"], meta: "APPROVE",
+      state: { working_dir: ws, history_key: newKey(), caller }, rounds: [{ status: "completed", started: nowS() - 500, elapsed: 30, review: APPROVE }],
+    });
+    const plain = childSession(ws, "review-impl-20261015-812");
+    const live = (() => {
+      const w = createListWatcher({ root });
+      try {
+        return w.snapshot({ maxScanAgeMs: 0 }).history.find(s => s.id === "review-impl-20261015-811").caller;
+      } finally {
+        w.close();
+      }
+    })();
+    assert.deepEqual(live, { name: "claude-code", title: "Claude Code" });
+    const files = [archiveSession(withCaller, { finalized: true }), archiveSession(plain, { finalized: true })];
+    const [a, b] = files.map(f => JSON.parse(fs.readFileSync(f, "utf8")));
+    assert.deepEqual(a.caller, live, "the summary keeps the caller the live row showed");
+    assert.ok(!Object.hasOwn(b, "caller"), "no caller field without a caller");
+
+    fs.rmSync(path.join(root, "wt"), { recursive: true, force: true });
+    const w = createListWatcher({ root });
+    try {
+      const rows = archivedRows(w.snapshot({ maxScanAgeMs: 0 }));
+      assert.deepEqual(rows.find(s => s.id === "review-impl-20261015-811").caller, live);
+      assert.equal(rows.find(s => s.id === "review-impl-20261015-812").caller, undefined);
+    } finally {
+      w.close();
+    }
+  });
+});
+
+test("archive: caller a malformed summary carries is dropped, the row stays", async () => {
+  await withHome(async hist => {
+    const root = mk("archive-bad-caller");
+    const good = archiveRecord(hist, { workspace: path.join(root, "g"), caller: { name: "zed", title: null } });
+    const asString = archiveRecord(hist, { workspace: path.join(root, "s"), caller: "not-an-object" });
+    const badTitle = archiveRecord(hist, { workspace: path.join(root, "t"), caller: { name: "X", title: 42 } });
+    const noName = archiveRecord(hist, { workspace: path.join(root, "n"), caller: { title: "No name" } });
+    const w = createListWatcher({ root });
+    try {
+      const rows = new Map(archivedRows(w.snapshot({ maxScanAgeMs: 0 })).map(s => [s.history_key, s]));
+      assert.equal(rows.size, 4, "every summary keeps its row");
+      assert.deepEqual(rows.get(good.history_key).caller, { name: "zed", title: null });
+      for (const r of [asString, badTitle, noName]) assert.ok(!Object.hasOwn(rows.get(r.history_key), "caller"), JSON.stringify(r.caller));
+    } finally {
+      w.close();
+    }
+  });
+});
+
 test("archive: same public id with different UUIDs keeps both rows", async () => {
   await withHome(async hist => {
     const root = mk("archive-ids");

@@ -116,7 +116,7 @@ try {
     active: [...document.querySelectorAll("#active tr")].map(tr => ({
       st: !!tr.querySelector(".st svg"), skill: !!tr.querySelector(".skill svg"), warn: !!tr.querySelector(".warn"),
       go: tr.dataset.go, forText: tr.querySelector("[data-since]")?.textContent,
-      where: tr.cells[1]?.querySelector(".line2")?.textContent, now2: tr.cells[2]?.querySelector(".line2")?.textContent,
+      where: tr.cells[2]?.querySelector(".line2")?.textContent, now2: tr.cells[3]?.querySelector(".line2")?.textContent,
     })),
     history: document.querySelectorAll("#history tr[data-go]").length,
     demo: !!document.getElementById("demo"),
@@ -151,8 +151,8 @@ try {
   const longLine = await page.evaluate(`(() => {
     const row = document.querySelector('#active tr[data-go$="/${path.basename(fx.sessions.running)}"]');
     row.querySelector(".with-eff .ell").textContent = "an-invented-workspace-with-a-very-long-name · review-impl · round 3 · An Invented Model With A Long Name · Codex default".repeat(2);
-    const cell = row.cells[1].getBoundingClientRect(), tag = row.querySelector(".with-eff .eff").getBoundingClientRect();
-    return { inside: tag.width > 0 && tag.right <= cell.right + 0.5, title: row.cells[1].title.endsWith(" · effort xhigh") };
+    const cell = row.cells[2].getBoundingClientRect(), tag = row.querySelector(".with-eff .eff").getBoundingClientRect();
+    return { inside: tag.width > 0 && tag.right <= cell.right + 0.5, title: row.cells[2].title.endsWith(" · effort xhigh") };
   })()`);
   assert.deepEqual(longLine, { inside: true, title: true });
   assert.ok(dom.active.filter(r => r.warn).every(r => r.now2.includes(" new in round ")), JSON.stringify(dom.active));
@@ -606,11 +606,11 @@ try {
     await rvPage.goto(`${dR.url}#/`);
     await rvPage.waitFor(`document.querySelectorAll("#history tr[data-go]").length === 4`);
     await rvPage.waitFor(`/Fam X \\(High\\) · Antigravity default/.test(document.getElementById("history").textContent)`);
-    const models = await rvPage.evaluate(`[...document.querySelectorAll("#history tr[data-go]")].map(tr => tr.children[4].firstChild.textContent)`);
+    const models = await rvPage.evaluate(`[...document.querySelectorAll("#history tr[data-go]")].map(tr => tr.children[5].firstChild.textContent)`);
     assert.deepEqual(models, ["g-unknown", "Fam X (High) · Antigravity default", "solo-y", "Claude Code default"]);
     // the effort tag sits on the Model cell's second line, except where the model has no levels
     // (solo-y); agy's default model runs with --effort, so its stored level is the one used
-    const tones = await rvPage.evaluate(`[...document.querySelectorAll("#history tr[data-go]")].map(tr => tr.children[4].querySelector(".line2 > .eff")?.className || null)`);
+    const tones = await rvPage.evaluate(`[...document.querySelectorAll("#history tr[data-go]")].map(tr => tr.children[5].querySelector(".line2 > .eff")?.className || null)`);
     assert.deepEqual(tones, ["eff xhigh", "eff low", null, "eff max"]);
     const facts = async id => {
       await rvPage.evaluate(`location.hash = "#/s/lantern/${id}"`);
@@ -692,7 +692,7 @@ try {
       f.dispatchEvent(new Event("change"));
       const rows = [...document.querySelectorAll("#history tr[data-row]")];
       return { value: f.value, rows: rows.length, clickable: rows.filter(r => r.dataset.go).length,
-        line2: rows[0].children[1].querySelector(".line2").textContent, model: rows[0].children[4].textContent,
+        line2: rows[0].children[2].querySelector(".line2").textContent, model: rows[0].children[5].textContent,
         plans: [...document.getElementById("pf-ws").options].some(o => o.value === "gone-wt") };
     })()`);
     assert.deepEqual(pick, { value: "gone-wt", rows: 5, clickable: 0, line2: "gone-wt · review-impl · summary only", model: "Codex default", plans: false });
@@ -809,14 +809,14 @@ try {
   try {
     await openPage.goto(`${d5.url}#/`);
     await openPage.waitFor(`document.querySelectorAll("#active tr[data-go]").length === 1`);
-    assert.equal(await openPage.evaluate(`document.querySelector("#active tr[data-go]").cells[2].querySelector(".line2").textContent`), "2 issues · 1 still open, 1 maintained in round 2");
+    assert.equal(await openPage.evaluate(`document.querySelector("#active tr[data-go]").cells[3].querySelector(".line2").textContent`), "2 issues · 1 still open, 1 maintained in round 2");
     // once agy's list is in, the unrecorded row loses its tag; the recorded one keeps it
     await openPage.waitFor(`!document.querySelector('#history tr[data-go$="/review-impl-20261015-611"] .eff')`);
-    const agyTags = await openPage.evaluate(`Object.fromEntries([...document.querySelectorAll("#history tr[data-go]")].map(tr => [tr.dataset.go.split("/").pop(), tr.children[4].querySelector(".eff")?.textContent || null]))`);
+    const agyTags = await openPage.evaluate(`Object.fromEntries([...document.querySelectorAll("#history tr[data-go]")].map(tr => [tr.dataset.go.split("/").pop(), tr.children[5].querySelector(".eff")?.textContent || null]))`);
     assert.deepEqual(agyTags, { "review-impl-20261015-610": "low", "review-impl-20261015-611": null, "review-impl-20261015-620": "ultra" });
     const ultra = await openPage.evaluate(`(() => { const t = document.querySelector('#history tr[data-go$="/review-impl-20261015-620"] .eff'); return { cls: t.className, plum: getComputedStyle(t).color === getComputedStyle(document.documentElement).getPropertyValue("--plum").trim().replace(/^#(..)(..)(..)$/, (_, r, g, b) => \`rgb(\${parseInt(r, 16)}, \${parseInt(g, 16)}, \${parseInt(b, 16)})\`) }; })()`);
     assert.deepEqual(ultra, { cls: "eff ultra", plum: true });
-    const archivedTags = await openPage.evaluate(`[...document.querySelectorAll("#history tr[data-row]:not([data-go])")].map(tr => [tr.children[1].textContent.match(/archived agy review (\\d)/)?.[1], tr.children[4].querySelector(".line2 > .eff")?.textContent || null]).sort()`);
+    const archivedTags = await openPage.evaluate(`[...document.querySelectorAll("#history tr[data-row]:not([data-go])")].map(tr => [tr.children[2].textContent.match(/archived agy review (\\d)/)?.[1], tr.children[5].querySelector(".line2 > .eff")?.textContent || null]).sort()`);
     assert.deepEqual(archivedTags, [["1", "low"], ["2", null], ["3", null]]);
   } finally {
     await d5.close();
@@ -976,7 +976,7 @@ async function lateCatalogChecks(browser) {
     assert.match(before, / · Codex default$/);
     release();
     await page.waitFor(`document.getElementById("history").textContent.includes("Model A · Codex default")`);
-    const active = await page.evaluate(`[...document.querySelectorAll("#active tr[data-go]")].map(tr => ${noTag(`tr.cells[1].querySelector(".line2")`)})`);
+    const active = await page.evaluate(`[...document.querySelectorAll("#active tr[data-go]")].map(tr => ${noTag(`tr.cells[2].querySelector(".line2")`)})`);
     assert.ok(active.every(s => s.endsWith(" · Model A · Codex default")), JSON.stringify(active));
   } finally {
     await d12.close();

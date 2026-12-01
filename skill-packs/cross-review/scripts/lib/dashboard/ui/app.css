@@ -204,6 +204,44 @@ th.w-for { width: 90px; }
 /* In progress: one line per field, so a live update never changes a row's height */
 table.fixed { table-layout: fixed; }
 th.w-session { width: 46%; }
+/* Who called whom: a Who column from 601px; on phones the pair sits under the state instead.
+   Narrower padding and State column pay for the Who column, so no row wraps more than before. */
+th.w-who { width: 70px; }
+.duo.sm { display: none; }
+@media (min-width: 601px) {
+  table.sessions th, table.sessions td { padding-left: 5px; padding-right: 5px; }
+  /* min-width too: History lays out by content and would narrow these first, moving its Who column */
+  table.sessions th.w-state { width: 155px; min-width: 155px; }
+  table.sessions .w-who { min-width: 70px; padding-left: 4px; padding-right: 4px; }
+  /* In progress: Session gives up what Who adds (70px less State's 15px), so Now keeps its width.
+     cqw, not %: a fixed-layout table treats calc() mixing % and px as auto. */
+  #sessions { container-type: inline-size; }
+  table.sessions th.w-session { width: calc(46cqw - 55px); }
+}
+@media (max-width: 600px) {
+  table.sessions .w-who { display: none; }
+  .duo.sm { display: flex; }
+}
+/* the pair is a 16px block of its own: inline in a text line it would make the line taller */
+.duo { display: flex; align-items: center; gap: 2px; width: max-content; height: 16px; margin-top: 2px; line-height: 1; }
+.chip { display: inline-block; min-width: 22px; height: 16px; padding: 0 4px; border-radius: 8px; color: #fff; font: 700 9px/16px var(--sans);
+  letter-spacing: .4px; text-align: center; box-shadow: 0 1px 0 rgba(0, 0, 0, .18); transition: transform .15s; }
+.duo .chip.c, .mark .chip { transform: rotate(-8deg); }
+.duo .chip.w, .m.r .mark .chip { transform: rotate(8deg); }
+.duo:hover .chip { transform: none; }
+.duo .to { color: var(--muted); font-size: 11px; }
+.chip.k-claude { background: #c96442; } .chip.k-codex { background: #2a2925; } .chip.k-agy { background: #3567d6; } .chip.k-grok { background: #6b6862; }
+.chip.k-other, .chip.k-none { background: none; color: var(--muted); box-shadow: none; border: 1px dashed #c4c0b5; line-height: 14px; }
+.duo.run .chip.w { animation: bob 1.1s ease-in-out infinite; }
+@keyframes bob { 0%, 100% { transform: rotate(8deg); } 50% { transform: rotate(-4deg) translateY(-2px); } }
+.duo.run:hover .chip.w { animation: none; }
+@media (prefers-reduced-motion: reduce) { .duo.run .chip.w { animation: none; } }
+/* in the thread the chip is a badge on the avatar's corner: out of the layout, so no header grows */
+.m .mark { position: relative; }
+.mark .chip { position: absolute; right: -9px; bottom: -7px; box-shadow: 0 0 0 2px var(--paper); }
+.mark .chip.k-other, .mark .chip.k-none { background: var(--paper); }
+#facts h3 { display: flex; align-items: center; justify-content: space-between; }
+#facts h3 .duo { margin-top: 0; }
 /* History pages: as many rows as fit the window */
 .pager { display: flex; justify-content: flex-end; align-items: center; gap: 14px; margin-top: 10px; font-size: 13px; color: var(--soft); }
 .pager:empty { display: none; }

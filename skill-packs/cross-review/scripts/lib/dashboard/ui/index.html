@@ -19,8 +19,8 @@
 <section id="sessions" class="view">
   <h1>In progress</h1>
   <div class="sub">Updates live. A session stays here until it ends, including while it waits for the agent or after it stopped.</div>
-  <table class="gap fixed">
-    <thead><tr><th class="w-state">State</th><th class="w-session">Session</th><th>Now</th><th class="num w-for">For</th></tr></thead>
+  <table class="gap fixed sessions">
+    <thead><tr><th class="w-state">State</th><th class="w-who">Who</th><th class="w-session">Session</th><th>Now</th><th class="num w-for">For</th></tr></thead>
     <tbody id="active"></tbody>
   </table>
 
@@ -31,8 +31,8 @@
     <select id="f-result" aria-label="Result"><option value="">Any result</option><option>approved</option><option>consensus</option><option>stalemate</option><option>stopped</option><option>no reply</option></select>
     <input type="text" id="f-search" placeholder="Search subject, findings, files" aria-label="Search">
   </div>
-  <table>
-    <thead><tr><th class="w-state">Result</th><th>Session</th><th class="num">Rounds</th><th>Issues</th><th class="nw">Model</th><th class="num nw">Reviewer time</th><th class="num nw">When</th></tr></thead>
+  <table class="sessions">
+    <thead><tr><th class="w-state">Result</th><th class="w-who">Who</th><th>Session</th><th class="num">Rounds</th><th>Issues</th><th class="nw">Model</th><th class="num nw">Reviewer time</th><th class="num nw">When</th></tr></thead>
     <tbody id="history"></tbody>
   </table>
   <div class="pager" id="h-pager"></div>
@@ -50,7 +50,7 @@
     <div id="thread"></div>
     <aside>
       <section class="facts" id="facts">
-        <h3>Session</h3>
+        <h3>Session<span id="f-duo"></span></h3>
         <div><span>Reviewer</span><span id="f-reviewer"></span></div>
         <div><span>Model</span><span id="f-model"></span></div>
         <div><span>Effort</span><span id="f-effort"></span></div>

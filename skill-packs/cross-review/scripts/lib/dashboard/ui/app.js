@@ -232,7 +232,7 @@ function activeRow(s) {
   const issues = issuesNow(s);
   // the warning shares the second line with the issues, so every row keeps two lines
   const line2 = [issues && esc(issues), s.warn && `<span class="warn with-i">${ic("warn")}${esc(s.warn)}</span>`].filter(Boolean).join(" · ");
-  return `<tr data-go="${esc(sessionHref(s.ws, s.id))}"><td>${st(s.state, s.label)}</td>
+  return `<tr data-go="${esc(sessionHref(s.ws, s.id))}"><td>${st(s.state, s.label)}${duo(s, " sm")}</td><td class="w-who">${duo(s)}</td>
     <td class="clip" title="${esc(`${s.title}\n${where}${effort ? ` · effort ${effort}` : ""}`)}">${skillIc(s.skill)}${inline(s.title)}<div class="line2 with-eff"><span class="ell">${esc(where)}</span>${eff}</div></td>
     <td class="soft clip" title="${esc([s.now, issues, s.warn].filter(Boolean).join("\n"))}">${esc(s.now)}${line2 ? `<div class="line2">${line2}</div>` : ""}</td>
     <td class="num mono" data-since="${Number(s.since) || 0}">${clock(nowS() - s.since)}</td></tr>`;
@@ -246,13 +246,13 @@ function historyRow(s) {
   const model = s.archived ? s.model || `${own(REVIEWERS, s.reviewer) || s.reviewer} default` : modelOf(s);
   // the effort on a line of its own keeps the Model column narrow
   const eff = effortTag(s);
-  return `<tr data-row ${open}><td>${st(s.state, s.label)}</td>
+  return `<tr data-row ${open}><td>${st(s.state, s.label)}${duo(s, " sm")}</td><td class="w-who">${duo(s)}</td>
     <td class="brk">${skillIc(s.skill)}${inline(s.title)}<div class="line2">${esc(`${s.wsName} · ${s.skill}${s.archived ? " · summary only" : ""}`)}</div></td>
     <td class="num">${s.rounds}</td><td class="soft">${esc(s.issues)}</td><td class="soft nw">${esc(model)}${eff ? `<div class="line2 eff-line">${eff}</div>` : ""}</td>
     <td class="num mono nw">${s.reviewerSeconds ? clock(s.reviewerSeconds) : "—"}</td><td class="num line2 nw">${esc(when(s.endedAt || s.since || s.createdAt))}</td></tr>`;
 }
 
-const EMPTY_ACTIVE = `<tr class="empty"><td colspan="4"><div class="empty-state">Nothing in progress.</div></td></tr>`;
+const EMPTY_ACTIVE = `<tr class="empty"><td colspan="5"><div class="empty-state">Nothing in progress.</div></td></tr>`;
 
 function renderFilters(id = "#f-ws") {
   const sel = $(id);
@@ -381,7 +381,7 @@ function turnPage(pg, dir) {
 const hist = {
   offset: 0, section: "#sessions", body: "#history", pager: "#h-pager", attr: "hpage", back: "Newer", forward: "Older",
   row: historyRow,
-  empty: () => `<tr class="empty"><td colspan="7" class="soft">${data.history.length ? "No session matches." : "No finished sessions yet."}</td></tr>`,
+  empty: () => `<tr class="empty"><td colspan="8" class="soft">${data.history.length ? "No session matches." : "No finished sessions yet."}</td></tr>`,
 };
 
 function filteredHistory() {
@@ -840,9 +840,32 @@ function onPlanClick(e) {
 const AVATAR = { rv: "avatars/reviewer.png", ag: "avatars/agent.png", us: "avatars/you.png" };
 const NAME = { rv: "Reviewer", ag: "Agent", us: "You" };
 const REVIEWER_LETTERS = { codex: "CX", claude: "CC", agy: "AG", grok: "GK" };
-const CALLER_LETTERS = { "claude-code": "CC", "codex-mcp-client": "CX", "antigravity-client": "AG" };
+// MCP clients that are one of the reviewer CLIs: their letters and chip colour
+const CALLER_FAMILY = { "claude-code": "claude", "codex-mcp-client": "codex", "antigravity-client": "agy" };
+const CALLER_LETTERS = Object.fromEntries(Object.entries(CALLER_FAMILY).map(([name, fam]) => [name, REVIEWER_LETTERS[fam]]));
 /** table[key] for the table's own keys only: names from session data can be "constructor" or "__proto__". */
 const own = (table, key) => (Object.hasOwn(table, key) ? table[key] : undefined);
+
+/** The caller's chip: a known CLI's letters, else the first letter of its title or name, else "?". */
+function callerChip(c) {
+  const name = String((c && c.name) || "").trim();
+  const title = String((c && c.title) || "").trim();
+  if (!name && !title) return { letters: "?", fam: "none", tip: "unknown caller" };
+  const fam = own(CALLER_FAMILY, name);
+  return { letters: fam ? REVIEWER_LETTERS[fam] : Array.from(title || name)[0].toUpperCase(), fam: fam || "other", tip: title || name };
+}
+function workerChip(r) {
+  const letters = own(REVIEWER_LETTERS, r);
+  return { letters: letters || String(r).slice(0, 2).toUpperCase(), fam: letters ? r : "other", tip: own(REVIEWERS, r) || r };
+}
+const chip = (p, side = "") => `<span class="chip ${side} k-${p.fam}">${esc(p.letters)}</span>`;
+/** Who called whom: `x` is a session summary or facts ({caller, reviewer, running}). */
+function duo(x, extra = "") {
+  const c = callerChip(x.caller);
+  const w = workerChip(x.reviewer);
+  const tip = esc(`${c.tip} → ${w.tip}`);
+  return `<span class="duo${x.running ? " run" : ""}${extra}" role="img" title="${tip}" aria-label="${tip}">${chip(c, "c")}<span class="to" aria-hidden="true">➜</span>${chip(w, "w")}</span>`;
+}
 
 /** Letters (the image's alt and fallback) and tooltip of each side. */
 function party(who, d) {
@@ -867,7 +890,9 @@ function partyKey(who, d) {
 
 const mark = (who, d) => {
   const p = party(who, d);
-  return `<div class="mark ${who}" title="${esc(p.tip)}"><img src="${avatarSrc(who, partyKey(who, d))}" alt="${esc(p.letters)}"></div>`;
+  // the reviewer's or the caller's chip sits on the avatar's corner, taking no room from the header
+  const badge = who === "us" ? "" : chip(who === "rv" ? workerChip(d.facts.reviewer) : callerChip(d.facts.caller));
+  return `<div class="mark ${who}" title="${esc(p.tip)}"><img src="${avatarSrc(who, partyKey(who, d))}" alt="${esc(p.letters)}">${badge}</div>`;
 };
 
 const msg = (d, who, head, body, anchor) => `<div class="m ${who === "rv" ? "" : "r"} ${who === "us" ? "us" : ""}"${anchor ? ` id="${esc(anchor)}"` : ""}>
@@ -993,6 +1018,7 @@ function renderFacts(d) {
   const effort = effortShown(f.reviewer, f.model, f.effort, f.effortRecorded);
   $("#f-effort").textContent = effort ? `${effort}${src ? ` · ${src}` : ""}` : "—";
   $("#f-caller").textContent = (f.caller && f.caller.title) || "Agent";
+  $("#f-duo").innerHTML = duo({ caller: f.caller, reviewer: f.reviewer });
   $("#f-time").textContent = clock(f.reviewerSeconds || 0) + (f.runningSince ? " + running" : "");
   $("#f-started").textContent = started(f.startedAt);
 }
