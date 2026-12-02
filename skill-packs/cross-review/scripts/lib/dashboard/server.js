@@ -1019,7 +1019,8 @@ export async function startDashboard({
 
   /**
    * One session, live: `snapshot {round, total}` on connect; `activity` add/update for
-   * items of the latest round, by key; `session` when its files or its state change.
+   * items of the latest round, by key; `session` when its files or its state change; `sessions` (the list
+   * stream's payload, after the snapshot) so the page's tab counts stay live.
    */
   function sessionStream(s, dir) {
     const look = () => {
@@ -1053,6 +1054,7 @@ export async function startDashboard({
       cur = next;
     }, tickMs);
     s.onClose(() => clearInterval(timer));
+    s.onClose(watcher.subscribe(payload => s.event("sessions", payload)));
   }
 
   const intParam = (url, name) => {

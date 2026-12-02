@@ -78,6 +78,8 @@ function route() {
   // a session's page lights the Sessions tab; a plan's page the Plans tab
   const tab = r.view === "settings" ? "settings" : r.view === "tests" ? "tests" : r.view === "plans" || r.view === "plan" ? "plans" : "sessions";
   document.querySelectorAll(".top nav a").forEach(a => a.classList.toggle("on", a.dataset.nav === tab));
+  // a plan page left for any other page, a session's included, stops following its plan
+  if (r.view !== "plan") pv = null;
   if (r.view === "detail") {
     if (same) {
       if (r.issue) flashIssue(r.issue.slice(6));
@@ -93,7 +95,6 @@ function route() {
     list();
     return openPlan(r);
   }
-  pv = null;
   window.scrollTo(0, 0);
   if (r.view === "sessions") {
     // the page size depends on the visible layout
@@ -1104,6 +1105,11 @@ function openDetail(r) {
   $("#issues-box").classList.remove("on");
   reloadDetail(v);
   connect(`/api/stream?view=session&${sessionQuery(v)}`, {
+    sessions: e => apply(JSON.parse(e.data)), // the list too, for the tab counts
+    // a session gone from disk refuses a reconnect for good: the page stays, the counts follow the list stream
+    error: e => {
+      if (view === v && e.target === stream && e.target.readyState === EventSource.CLOSED) connect("/api/stream?view=list", { sessions: ev => apply(JSON.parse(ev.data)) });
+    },
     snapshot: e => {
       if (view !== v) return;
       const snap = JSON.parse(e.data);
@@ -1821,7 +1827,7 @@ function gitignoreNotes(gitignore, trackTouched) {
 // ---------- data ----------
 
 /** A tab's count of what is active now (hidden at 0), with each kind in its tooltip.
- *  shortcut: counts change only with the list stream, so they hold still on a session page and Settings; push them on every stream if that matters. */
+ *  shortcut: Settings has no stream, so the counts hold still there until another page opens. */
 function setCount(nav, kinds) {
   const a = $(`.top nav a[data-nav="${nav}"]`);
   const b = a.querySelector(".count");

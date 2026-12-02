@@ -140,6 +140,7 @@
         const round = latestRound(this.key);
         const items = answer(`/api/activity?${this.key}&round=${round}`) || [];
         this.emit("snapshot", { round, total: items.length });
+        this.emit("sessions", withTime(answer("/api/sessions"))); // as the server: the list follows, for the tab counts
       }
     }
     /** What changed from step `from` to the current one. */
@@ -152,6 +153,7 @@
       const round = latestRound(this.key);
       // every step, so the page also takes the step's clock (the demo's clock jumps while a test runs)
       this.emit("session", { round });
+      this.emit("sessions", withTime(answer("/api/sessions")));
       // a new round starts a new list, as on the server
       const before = latestRound(this.key, from) === round ? answer(`/api/activity?${this.key}&round=${round}`, from) || [] : [];
       const was = new Map(before.map(it => [it.key, `${it.lastLine}:${it.t}`]));

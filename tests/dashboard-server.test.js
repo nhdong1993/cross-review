@@ -859,6 +859,24 @@ test("session stream: snapshot first; new items arrive as `add` in order with `t
   }
 });
 
+test("session stream: the list follows the snapshot and stays live while the page is open", async () => {
+  const { d, fx } = await serve({ tickMs: 100 });
+  const dir = fx.sessions.running;
+  const id = idOf(dir);
+  const s = sse(d.port, `/api/stream?view=session&${q(fx, "running")}`, bearer(d));
+  try {
+    assert.equal((await s.next(() => true)).event, "snapshot");
+    const first = await s.next(e => e.event === "sessions", 2000);
+    const oldNow = find(first.json, id).now;
+    appendLines(path.join(dir, "output.jsonl"), [{ type: "item.started", item: { id: "item_live", type: "command_execution", command: "/bin/zsh -lc 'rg -n live_marker scripts'", status: "in_progress", exit_code: null } }]);
+    const changed = await s.next(e => e.event === "sessions" && find(e.json, id).now !== oldNow, 3000);
+    assert.equal(find(changed.json, id).now, "Searched for live_marker");
+  } finally {
+    s.close();
+    await d.close();
+  }
+});
+
 test("session stream: reconnect gets a snapshot with the new total; a round that ended while away keeps its round and reads as waiting", async () => {
   const { d, fx } = await serve({ tickMs: 100 });
   const dir = fx.sessions.running;

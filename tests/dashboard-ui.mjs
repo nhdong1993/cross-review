@@ -204,9 +204,18 @@ try {
 
   // Routes: a row opens its session with the Sessions tab lit; an unknown hash goes home
   const waitingId = path.basename(fx.sessions.waiting);
+  // the counts stay live on a session page: its stream brings the list too
+  await page.evaluate(`document.querySelector('.top nav a[data-nav="sessions"] .count').textContent = "stale"`);
   await page.evaluate(`document.querySelector('#active tr[data-go$="${waitingId}"] td').click()`);
   await page.waitFor(`location.hash === "#/s/harbor-app/${waitingId}" && document.getElementById("detail").classList.contains("on")`);
+  await page.waitFor(`document.querySelector('.top nav a[data-nav="sessions"] .count').textContent === "${sessions.active.length}"`);
   assert.equal(await page.evaluate(`document.querySelector('.top nav a[data-nav="sessions"]').classList.contains("on")`), true);
+  // a session that is not on disk: its stream is refused for good, so the page follows the list stream for the counts
+  await page.evaluate(`document.querySelector('.top nav a[data-nav="sessions"] .count').textContent = "stale"`);
+  await page.evaluate(`location.hash = "#/s/harbor-app/review-impl-20991231-999"`);
+  await page.waitFor(`/not in the scanned workspaces/.test(document.getElementById("thread").textContent)`);
+  await page.waitFor(`document.querySelector('.top nav a[data-nav="sessions"] .count').textContent === "${sessions.active.length}"`);
+  assert.equal(await page.evaluate("location.hash"), "#/s/harbor-app/review-impl-20991231-999", "the page stays");
   await page.evaluate(`location.hash = "#/settings"`);
   await page.waitFor(`document.getElementById("settings").classList.contains("on") && document.querySelector('.top nav a.on').dataset.nav === "settings"`);
   await page.evaluate(`location.hash = "#/no/such/place"`);
@@ -275,8 +284,11 @@ try {
   await page.screenshot(path.join(shots, "detail-running-1400.png"));
 
   // A new event arrives live; "show 20 earlier" grows the window; a line opens its raw command
+  // (and the tab counts take the list that changed with it, without leaving the page)
+  await page.evaluate(`document.querySelector('.top nav a[data-nav="sessions"] .count').textContent = "stale"`);
   fs.appendFileSync(path.join(fx.sessions.running, "output.jsonl"), JSON.stringify({ type: "item.completed", item: { id: "ui_new", type: "reasoning", text: "Invented live thought." } }) + "\n");
   await page.waitFor(`document.getElementById("act-count").textContent === "latest 20 of 46 events"`);
+  await page.waitFor(`document.querySelector('.top nav a[data-nav="sessions"] .count').textContent === "${sessions.active.length}"`);
   assert.match(await page.evaluate(`document.querySelector("#acts .act").textContent`), /Invented live thought/, "the newest line is on top");
   await page.evaluate(`document.getElementById("earlier").click()`);
   await page.waitFor(`document.getElementById("act-count").textContent === "latest 40 of 46 events"`);
