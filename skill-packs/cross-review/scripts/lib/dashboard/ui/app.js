@@ -1820,10 +1820,33 @@ function gitignoreNotes(gitignore, trackTouched) {
 
 // ---------- data ----------
 
+/** A tab's count of what is active now (hidden at 0), with each kind in its tooltip.
+ *  shortcut: counts change only with the list stream, so they hold still on a session page and Settings; push them on every stream if that matters. */
+function setCount(nav, kinds) {
+  const a = $(`.top nav a[data-nav="${nav}"]`);
+  const b = a.querySelector(".count");
+  const by = new Map();
+  for (const k of kinds) by.set(k, (by.get(k) || 0) + 1);
+  b.textContent = kinds.length;
+  b.hidden = !kinds.length;
+  a.title = [...by].map(([k, n]) => `${n} ${k}`).join(" · ");
+}
+
+function renderCounts() {
+  setCount("sessions", data.active.map(s => s.label));
+  const plans = data.plans || [];
+  setCount("plans", [...plans.filter(p => p.state === "progress").map(() => "in progress"), ...plans.filter(p => p.state === "review").map(() => "in review")]);
+  // a run whose process has exited is not counted; an unreadable queue shows no number, only says so
+  const t = data.tests || {};
+  setCount("tests", t.available && !t.error ? t.runs.filter(r => !r.exited).map(r => (r.state === "running" ? "running" : "waiting")) : []);
+  if (t.available && t.error) $('.top nav a[data-nav="tests"]').title = "Test queue unreadable.";
+}
+
 function apply(payload) {
   data = payload;
   skew = (payload.serverTime || Date.now() / 1000) - Date.now() / 1000;
   renderWhere();
+  renderCounts();
   renderSessions();
   renderPlans();
   followPlan();

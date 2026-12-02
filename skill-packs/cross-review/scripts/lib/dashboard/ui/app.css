@@ -31,6 +31,10 @@ html { scroll-padding-top: var(--head); }
 .top nav a.on { color: var(--ink); font-weight: 500; box-shadow: inset 0 -2px 0 var(--ink); }
 .top nav a:hover { text-decoration: none; color: var(--ink); }
 .top nav a[hidden] { display: none; }
+/* the count floats at the label's top right and takes no width, so the header never moves as counts come, go or change */
+.top nav a { position: relative; }
+.top nav .count { position: absolute; left: calc(100% - 2px); top: -7px; box-sizing: border-box; min-width: 18px; padding: 0 4px; border-radius: 8px; background: var(--blue); color: #fff; font: 600 10px/15px var(--sans); font-variant-numeric: tabular-nums; text-align: center; }
+.top nav .count[hidden] { display: none; }
 .top .where { margin-left: auto; color: var(--muted); font-size: 13px; }
 main.wrap { padding-top: 28px; padding-bottom: 24px; }
 #settings { max-width: 860px; }   /* a form reads best narrow; all its parts share this right edge */
@@ -79,6 +83,7 @@ body { padding-bottom: var(--foot); }
   .top .where { display: none; }
   .top nav a { font-size: 0; margin-right: 18px; }
   .top nav .i { margin-right: 0; }
+  .top nav .count { left: 10px; padding: 0 3px; }   /* phones: on the icon's corner */
 }
 label.check { margin-right: 12px; }
 label.check input { vertical-align: -1px; margin: 0 6px 0 0; }

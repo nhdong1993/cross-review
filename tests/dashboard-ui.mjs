@@ -113,6 +113,7 @@ try {
     links: [...document.querySelectorAll(".site-foot a")].map(a => [a.textContent, a.href, a.target, a.rel]),
     nav: [...document.querySelectorAll(".top nav a:not([hidden])")].map(a => ({ nav: a.dataset.nav, svg: !!a.querySelector("svg"), on: a.classList.contains("on") })),
     where: document.getElementById("where").textContent,
+    counts: Object.fromEntries([...document.querySelectorAll(".top nav a")].map(a => { const b = a.querySelector(".count"); return [a.dataset.nav, b ? { n: b.hidden ? 0 : Number(b.textContent), tip: a.title } : null]; })),
     active: [...document.querySelectorAll("#active tr")].map(tr => ({
       st: !!tr.querySelector(".st svg"), skill: !!tr.querySelector(".skill svg"), warn: !!tr.querySelector(".warn"),
       go: tr.dataset.go, forText: tr.querySelector("[data-since]")?.textContent,
@@ -128,6 +129,15 @@ try {
   assert.equal(dom.icon, "avatars/reviewer.png");
   assert.deepEqual(dom.nav, [{ nav: "sessions", svg: true, on: true }, { nav: "plans", svg: true, on: false }, { nav: "settings", svg: true, on: false }]);
   assert.match(dom.where, /scanned 3 levels down · 3 workspaces$/);
+  // each tab counts what is active now, by kind in its tooltip; Settings has no count
+  const tally = kinds => { const by = {}; for (const k of kinds) by[k] = (by[k] || 0) + 1; return Object.entries(by).map(([k, n]) => `${n} ${k}`).join(" · "); };
+  const livePlans = sessions.plans.filter(p => p.state === "progress" || p.state === "review");
+  assert.ok(sessions.active.length > 0, "the fixture has active sessions");
+  assert.deepEqual(dom.counts, {
+    sessions: { n: sessions.active.length, tip: tally(sessions.active.map(s => s.label)) },
+    plans: { n: livePlans.length, tip: tally(livePlans.map(p => (p.state === "review" ? "in review" : "in progress"))) },
+    tests: { n: 0, tip: "" }, settings: null,
+  });
   // footer: the pack's version and the project's links, opened in a new tab
   assert.match(dom.foot, /^cross-review \d+\.\d+\.\d+ · GitHub · Update · Report a problem$/);
   const repo = "https://github.com/lploc94/cross-review";
@@ -1121,6 +1131,11 @@ async function plansChecks(browser) {
       review: tr.cells[3].textContent,
     }))`);
     assert.equal(rows.length, list.plans.length);
+    // the Plans tab counts the plans in progress or in review
+    const live = list.plans.filter(p => p.state === "progress" || p.state === "review");
+    assert.ok(live.length > 0);
+    assert.deepEqual(await page.evaluate(`(() => { const a = document.querySelector('.top nav a[data-nav="plans"]'); return [a.querySelector(".count").textContent, a.title]; })()`),
+      [String(live.length), [["in progress", "progress"], ["in review", "review"]].map(([k, v]) => [k, live.filter(p => p.state === v).length]).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(" · ")]);
     const row = file => rows.find(r => r.go.endsWith(`/${encodeURIComponent(file)}`));
     const ex = row("export-formats-plan.md");
     assert.equal(ex.st, "phase 3 of 5");
@@ -1376,7 +1391,7 @@ async function testSlotChecks(browser) {
   const rec = r => fs.writeFileSync(path.join(p.dir, `${r.pid}.json`), JSON.stringify({ v: 1, pstart: "A", ...r }));
   rec({ pid: 1001, state: "running", queued_at: now - 30, running_at: now - 10, payload: 1003, label: "cargo test", repo: "app", worktree: "feature" });
   rec({ pid: 1002, state: "waiting", queued_at: now - 5, label: "vitest", repo: "", worktree: "scratch" });
-  const rows = [{ pid: 1001, ppid: 1, lstart: "A" }, { pid: 1002, ppid: 1, lstart: "A" }, { pid: 1003, ppid: 1001, lstart: "x" }, { pid: 1004, ppid: 1002, lstart: "x" }];
+  let rows = [{ pid: 1001, ppid: 1, lstart: "A" }, { pid: 1002, ppid: 1, lstart: "A" }, { pid: 1003, ppid: 1001, lstart: "x" }, { pid: 1004, ppid: 1002, lstart: "x" }];
   const testRuns = () => readTestRuns({ paths: p, processRows: () => rows, step: () => ({ program: "node", script: "./stage.mjs" }) });
   const d = await startDashboard({ root: tsRoot, port: 0, open: false, discoveryFile: null, catalogs, tickMs: 300, testSlot: p, testRuns });
   const cells = `[...document.querySelectorAll("#test-runs tr")].map(tr => [...tr.cells].map(c => c.innerText.replace(/\\s+/g, " ").trim()))`;
@@ -1393,6 +1408,10 @@ async function testSlotChecks(browser) {
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#tests table.gap th")].map(th => th.innerText.trim())`), ["State", "Run", "Workspace", "Command", "Waited", "Running"]);
     assert.deepEqual(t[0].slice(0, 5), ["running", "cargo test", "app · feature", "node ./stage.mjs", "0:20"], "waited: frozen at running_at − queued_at");
     assert.deepEqual(t[1], ["waiting", "vitest", "scratch", "—", t[1][4], "—"]);
+    const testCount = `(() => { const a = document.querySelector('.top nav a[data-nav="tests"]'), b = a.querySelector(".count"); return [b.hidden ? 0 : b.textContent, a.title]; })()`;
+    assert.deepEqual(await page.evaluate(testCount), ["2", "1 running · 1 waiting"]);
+    const navBoxes = `[...document.querySelectorAll(".top nav a")].map(a => { const r = a.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.width), Math.round(r.height)]; })`;
+    const boxesWith = await page.evaluate(navBoxes);
     assert.equal(await page.evaluate(`document.querySelector("#test-runs tr").cells[4].hasAttribute("data-since")`), false);
     await page.screenshot(path.join(shots, "tests-tab-1400.png"));
     const phone = await browser.newPage(390, 844);
@@ -1406,10 +1425,19 @@ async function testSlotChecks(browser) {
     assert.deepEqual(await phone.evaluate(`[...document.querySelectorAll("#tests table.gap tr")].map(tr => [...tr.cells].map(c => getComputedStyle(c).display !== "none"))`),
       Array(3).fill([true, true, false, false, true, true]), "header and rows: Workspace and Command hidden");
     // every tab, Tests and Settings included, is on screen (icons only on a phone, the label stays its name)
-    const tabs = await phone.evaluate(`[...document.querySelectorAll(".top nav a:not([hidden])")].map(a => ({ nav: a.dataset.nav, right: a.getBoundingClientRect().right, name: a.textContent.trim() }))`);
+    const tabs = await phone.evaluate(`[...document.querySelectorAll(".top nav a:not([hidden])")].map(a => ({ nav: a.dataset.nav, right: a.getBoundingClientRect().right, name: [...a.childNodes].filter(n => !n.classList?.contains("count")).map(n => n.textContent).join("").trim(), count: a.querySelector(".count")?.getAttribute("aria-hidden") }))`);
     assert.deepEqual(tabs.map(t => t.nav), ["sessions", "plans", "tests", "settings"]);
     for (const t of tabs) assert.ok(t.right <= 390, `${t.nav} tab off screen at ${t.right}px`);
     assert.equal(tabs[2].name, "Tests");
+    assert.equal(tabs[2].count, "true", "the count stays out of the tab's name; its tooltip says it");
+    // the widest case: all three counts at two digits; no tab moves and every one stays on screen
+    const phoneBoxes = `[...document.querySelectorAll(".top nav a")].map(a => { const r = a.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right), Math.round(r.height)]; })`;
+    const before = await phone.evaluate(phoneBoxes);
+    await phone.evaluate(`document.querySelectorAll(".top nav .count").forEach(b => { b.textContent = "99"; b.hidden = false; })`);
+    const full = await phone.evaluate(phoneBoxes);
+    assert.deepEqual(full, before, "counts on a phone take no width");
+    for (const [, right] of full) assert.ok(right <= 390, `tab off screen at ${right}px with every count shown`);
+    for (const b of await phone.evaluate(`[...document.querySelectorAll(".top nav .count")].map(b => b.getBoundingClientRect().right)`)) assert.ok(b <= 390);
     await phone.screenshot(path.join(shots, "tests-tab-390.png"));
     // the holder finishes and the waiter gets the slot: Waited stops, Running counts on
     fs.rmSync(path.join(p.dir, "1001.json"));
@@ -1421,9 +1449,32 @@ async function testSlotChecks(browser) {
     assert.equal(later[0][4], first[0][4], "Waited is frozen once running");
     assert.equal(first[0][4], "0:04");
     assert.notEqual(later[0][5], first[0][5], "Running advances");
+    assert.deepEqual(await page.evaluate(testCount), ["1", "1 running"]);
     // nothing running
     fs.rmSync(path.join(p.dir, "1002.json"));
     await page.waitFor(`document.querySelector("#test-runs .empty-state") && document.querySelector("#test-runs .empty-state").textContent === "No active (instrumented) test runs."`);
+    assert.deepEqual(await page.evaluate(testCount), [0, ""]);
+    // the queue cannot be read: no number, the tooltip says so; readable again, it clears
+    const saved = rows;
+    rows = null; // the process table cannot be read while a record waits
+    rec({ pid: 1005, state: "waiting", queued_at: now - 2, label: "pytest", repo: "", worktree: "scratch" });
+    await page.waitFor(`document.querySelector('.top nav a[data-nav="tests"]').title === "Test queue unreadable."`);
+    assert.equal(await page.evaluate(`document.querySelector('.top nav a[data-nav="tests"] .count').hidden`), true);
+    fs.rmSync(path.join(p.dir, "1005.json"));
+    rows = saved;
+    await page.waitFor(`document.querySelector('.top nav a[data-nav="tests"]').title === ""`);
+    assert.deepEqual(await page.evaluate(navBoxes), boxesWith, "a count coming or going never moves or resizes a tab");
+    // and none at three digits, even in a narrow desktop window: counts take no width and never cover the next tab
+    for (const n of ["99", "100"]) {
+      await page.evaluate(`document.querySelectorAll(".top nav .count").forEach(b => { b.textContent = "${n}"; b.hidden = false; })`);
+      assert.deepEqual(await page.evaluate(navBoxes), boxesWith, `counts of ${n} move no tab`);
+    }
+    const narrow = await browser.newPage(680, 600);
+    await narrow.goto(`${d.url}#/tests`);
+    await narrow.waitFor(`!document.querySelector('.top nav a[data-nav="tests"]').hidden`);
+    await narrow.evaluate(`document.querySelectorAll(".top nav .count").forEach(b => { b.textContent = "100"; b.hidden = false; })`);
+    const fit = await narrow.evaluate(`[...document.querySelectorAll(".top nav a")].map(a => [Math.round(a.getBoundingClientRect().right), Math.round(a.querySelector(".count")?.getBoundingClientRect().right ?? 0), Math.round(a.nextElementSibling?.getBoundingClientRect().left ?? 1e9)])`);
+    for (const [right, badge, next] of fit) assert.ok(right <= 680 && badge <= 680 && badge <= next, `header at 680px: ${JSON.stringify(fit)}`);
 
     // Testing: global only, one key per save into test-slot.conf
     await page.goto(`${d.url}#/settings`);
@@ -1527,6 +1578,14 @@ async function testObservationChecks(browser) {
     assert.equal(r[2], "go test not measured yet");
     assert.equal(r[3], "pytest —");
     assert.equal(r[4], "custom over its budget · stopped");
+    const tCount = `(() => { const a = document.querySelector('.top nav a[data-nav="tests"]'), b = a.querySelector(".count"); return [b.hidden ? 0 : b.textContent, a.title]; })()`;
+    assert.deepEqual(await page.evaluate(tCount), ["5", "1 running · 4 waiting"], "a stopped waiter still waits");
+    // the holder exits before its record goes: shown as ended, no longer counted
+    rows[0].stat = "Z";
+    await page.waitFor(`document.querySelector("#test-runs tr").innerText.includes("ended")`);
+    assert.deepEqual(await page.evaluate(tCount), ["4", "4 waiting"]);
+    rows[0].stat = "S";
+    await page.waitFor(`!document.querySelector("#test-runs tr").innerText.includes("ended")`);
     assert.match(await page.evaluate(`document.querySelector("#test-runs tr:nth-child(2) .usage span").title`), /observation only.*nothing is admitted/);
     assert.equal(await page.evaluate(strip), "Memory headroom ≈ 2.8 GB Pressure Warning Idle cores 9.3 of 14 Swap-out 0 pages/s VM processes 2 · 1.4 cores · 1.4 GB (all VM work, not this run)");
     assert.equal(await page.evaluate(`document.getElementById("test-observer").hidden`), true);
