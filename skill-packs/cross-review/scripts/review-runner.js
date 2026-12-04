@@ -1959,6 +1959,10 @@ function cmdBegin(argv) {
       timeout: values.timeout,
       reviewer: values.reviewer,
       skillsDir: values["skills-dir"],
+      // Codex (App and CLI) gives its shells CODEX_THREAD_ID; the CLI fallback has no MCP clientInfo, so record the
+      // name Codex sends over MCP and the dashboard keeps one Codex identity (chip, avatar, settings row)
+      // shortcut: a Claude Code started inside a Codex shell inherits it and shows as Codex, check its own env first if that happens
+      caller: process.env.CODEX_THREAD_ID ? { name: "codex-mcp-client", title: "Codex", ...(process.env.CODEX_VERSION ? { version: process.env.CODEX_VERSION } : {}) } : undefined,
     });
   });
 }
