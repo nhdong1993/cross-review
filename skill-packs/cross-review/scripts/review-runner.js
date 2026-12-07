@@ -1962,7 +1962,10 @@ function cmdBegin(argv) {
       // Codex (App and CLI) gives its shells CODEX_THREAD_ID; the CLI fallback has no MCP clientInfo, so record the
       // name Codex sends over MCP and the dashboard keeps one Codex identity (chip, avatar, settings row)
       // shortcut: a Claude Code started inside a Codex shell inherits it and shows as Codex, check its own env first if that happens
-      caller: process.env.CODEX_THREAD_ID ? { name: "codex-mcp-client", title: "Codex", ...(process.env.CODEX_VERSION ? { version: process.env.CODEX_VERSION } : {}) } : undefined,
+      // Antigravity gives its agents' shells ANTIGRAVITY_CONVERSATION_ID; its agents fall back to the CLI when it drops
+      // their MCP tool (swarm agents have none, long conversations lose call_mcp_tool), so record its MCP client name too
+      caller: process.env.CODEX_THREAD_ID ? { name: "codex-mcp-client", title: "Codex", ...(process.env.CODEX_VERSION ? { version: process.env.CODEX_VERSION } : {}) }
+        : process.env.ANTIGRAVITY_CONVERSATION_ID ? { name: "antigravity-client", title: "Antigravity" } : undefined,
     });
   });
 }

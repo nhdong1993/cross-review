@@ -927,10 +927,11 @@ test("end records ended_at and outcome; a later reply clears them", async () => 
   await endSession(rev.session_dir);
 });
 
-test("CLI begin stores no caller outside Codex", () => {
+test("CLI begin stores no caller outside Codex and Antigravity", () => {
   setCodexOutput("### VERDICT\n- Status: APPROVE\n");
   const env = { ...process.env };
   delete env.CODEX_THREAD_ID;
+  delete env.ANTIGRAVITY_CONVERSATION_ID;
   const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
     input: inputFor("review-plan", "nc"), encoding: "utf8", env,
   }));
@@ -945,6 +946,17 @@ test("CLI begin from a Codex shell (Codex App, Codex CLI) stores Codex as caller
     input: inputFor("review-plan", "cx"), encoding: "utf8", env,
   }));
   assert.deepEqual(readJson(path.join(begun.session_dir, "state.json")).caller, { name: "codex-mcp-client", title: "Codex", version: "0.173.0" });
+  execFileSync(process.execPath, [RUNNER, "end", begun.session_dir], { encoding: "utf8" });
+});
+
+test("CLI begin from an Antigravity shell stores Antigravity as caller", () => {
+  setCodexOutput("### VERDICT\n- Status: APPROVE\n");
+  const env = { ...process.env, ANTIGRAVITY_CONVERSATION_ID: "c-1" };
+  delete env.CODEX_THREAD_ID;
+  const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
+    input: inputFor("review-plan", "ag"), encoding: "utf8", env,
+  }));
+  assert.deepEqual(readJson(path.join(begun.session_dir, "state.json")).caller, { name: "antigravity-client", title: "Antigravity" });
   execFileSync(process.execPath, [RUNNER, "end", begun.session_dir], { encoding: "utf8" });
 });
 
