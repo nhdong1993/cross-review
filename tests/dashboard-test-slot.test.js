@@ -119,7 +119,7 @@ test("a FIFO at the config path is reported unreadable at once, and a save refus
   spawnSync("/usr/bin/mkfifo", [p.conf]);
   const t0 = Date.now();
   assert.deepEqual(readTestSlotConf(p), { available: true, error: true });
-  await assert.rejects(saveTestSlotKey("TEST_SLOT_SLOTS", 2, p));
+  await assert.rejects(saveTestSlotKey("TEST_SLOT_SLOTS", 2, p), e => e.status === 409 && /not a regular file/.test(e.message));
   assert.ok(Date.now() - t0 < 2000, "nothing blocked on the FIFO");
   assert.ok(fs.statSync(p.conf).isFIFO(), "the FIFO is left in place");
 });
@@ -811,6 +811,14 @@ test("observation: a waiter's class comes from a fresh observer's classes; absen
   }
   r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light" } } } }), 1100);
   assert.equal(r(200).cls, null, "an expired sample gives no class");
+  // the wrapper looks up no class without the arbiter (one slot, or outside Git / measuring off): no chip either
+  for (const why of ["one_slot", "no_arbiter"]) {
+    const p = provider();
+    record(p, { pid: 200, pstart: S2, state: "waiting", queued_at: 50, key: "KLIGHT", class_reason: why });
+    observerFile(p, sample({ classes: { v: 1, keys: { KLIGHT: { class: "light" } } } }));
+    const out = readTests({ paths: p, processRows: () => ROWS, step: () => null, now: 1003 });
+    assert.equal(out.runs.find(r => r.pid === 200).cls, null, why);
+  }
 });
 
 test("observation: figures are joined by pid and start time, never by pid alone", () => {

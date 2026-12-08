@@ -88,7 +88,7 @@ function readConf(file) {
     throw e;
   }
   try {
-    if (!fs.fstatSync(fd).isFile()) throw Object.assign(new Error(`${file} is not a regular file`), { code: "ENOTREG" });
+    if (!fs.fstatSync(fd).isFile()) throw new TestSlotError(409, `${file} is not a regular file`);
     return fs.readFileSync(fd, "latin1"); // one char per byte; the keys and digits are ASCII
   } finally {
     fs.closeSync(fd);
@@ -442,7 +442,8 @@ export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, st
     if (!row || row.lstart !== r.pstart.replace(/\s+/g, " ").trim()) continue;
     const run = { pid: r.pid, state: r.state, label: str(r.label) || "custom", repo: str(r.repo), worktree: str(r.worktree), queuedAt: r.queued_at, runningAt: r.state === "running" ? r.running_at : null, step: null,
       seat: SEATS.has(r.seat) ? r.seat : null, cls: r.state === "running" && CLASSES.has(r.class) ? r.class : null };
-    if (keys && typeof r.key === "string") keys.set(r.pid, r.key);
+    // without the arbiter the wrapper looks up no class, so the observer's would mislead
+    if (keys && typeof r.key === "string" && r.class_reason !== "one_slot" && r.class_reason !== "no_arbiter") keys.set(r.pid, r.key);
     if (r.state === "running") {
       const pids = stepCandidates(rows, r.pid, r.payload);
       if (pids.length) run.step = step(pids);
@@ -571,7 +572,7 @@ export function readTests({ paths = testSlotPaths(), processRows = psRows, step 
       const c = d.classes;
       if (c && c.v === 1 && c.keys && typeof c.keys === "object" && !Array.isArray(c.keys)) {
         const e = keys.has(r.pid) && Object.hasOwn(c.keys, keys.get(r.pid)) ? c.keys[keys.get(r.pid)] : null;
-        r.cls = e && (e.class === "light" || e.class === "heavy") ? e.class : "unknown";
+        if (keys.has(r.pid)) r.cls = e && (e.class === "light" || e.class === "heavy") ? e.class : "unknown";
       }
       const w = mine(d.waiters, r);
       if (w && EST_STATES.has(w.est_state)) r.est = { state: w.est_state, mb: n0(w.est_mb), cores: n0(w.est_cores), seconds: n0(w.est_s), n: n0(w.est_n) };
