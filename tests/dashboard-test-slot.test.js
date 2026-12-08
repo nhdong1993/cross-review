@@ -741,6 +741,10 @@ test("runs: a running record's seat (1-4) and class (light, heavy, unknown); any
   const out = readTestRuns({ paths: p, processRows: () => rows, step: () => null });
   assert.deepEqual(out.runs.map(r => [r.seat, r.cls]), cases.map(c => [c[2], c[3]]));
   assert.ok(out.runs.every(r => !("key" in r)), "the command's key is not published");
+  record(p, { pid: 2000, pstart: "x", state: "waiting", queued_at: 9, seat: 2 });
+  rows.push({ pid: 2000, ppid: 1, lstart: "x" });
+  const w = readTestRuns({ paths: p, processRows: () => rows, step: () => null }).runs.find(r => r.pid === 2000);
+  assert.equal(w.seat, null, "a waiting record holds no seat");
 });
 
 const observerFile = (p, doc) => fs.writeFileSync(path.join(runRootOf(p), "test-slot.observer.json"), typeof doc === "string" ? doc : JSON.stringify(doc));
@@ -795,16 +799,23 @@ test("observation: a waiter's class comes from a fresh observer's classes; absen
   const run = (doc, now = 1003) => {
     const p = provider();
     record(p, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101, seat: 2, class: "heavy" });
-    record(p, { pid: 200, pstart: S2, state: "waiting", queued_at: 50, key: "KLIGHT" });
-    record(p, { pid: 300, pstart: S3, state: "waiting", queued_at: 40, key: "KNEW" });
+    record(p, { pid: 200, pstart: S2, state: "waiting", queued_at: 50, key: "KLIGHT", proto: 2, mode: "parallel" });
+    record(p, { pid: 300, pstart: S3, state: "waiting", queued_at: 40, key: "KNEW", proto: 2, mode: "parallel" });
     if (doc) observerFile(p, doc);
     const out = readTests({ paths: p, processRows: () => ROWS, step: () => null, now });
     return pid => out.runs.find(r => r.pid === pid);
   };
   let r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light", seconds: 12 }, KNEW2: { class: "heavy" } } } }));
   assert.deepEqual([r(100).cls, r(100).seat, r(200).cls, r(300).cls], ["heavy", 2, "light", "unknown"]);
-  r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "medium" } } } }));
-  assert.equal(r(200).cls, "unknown", "a class outside light/heavy is not passed on");
+  r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light", seconds: null }, KNEW2: { class: "heavy", seconds: 12.5 } } } }));
+  assert.deepEqual([r(200).cls, r(300).cls], ["light", "unknown"], "a null or decimal median is fine");
+  // one entry the wrapper would reject voids the whole map for it: no waiter gets a class from it
+  for (const keys of [{ KLIGHT: { class: "medium" } }, { KLIGHT: { class: "light" }, OTHER: { class: "medium" } },
+    { KLIGHT: { class: "light", seconds: "12" } }, { KLIGHT: { class: "light" }, OTHER: { class: "heavy", seconds: -1 } },
+    { KLIGHT: { class: "light" }, OTHER: [] }]) {
+    r = run(sample({ classes: { v: 1, keys } }));
+    assert.deepEqual([r(200).cls, r(300).cls, r(100).cls], [null, null, "heavy"], JSON.stringify(keys));
+  }
   for (const doc of [sample(), sample({ classes: { v: 2, keys: {} } }), sample({ classes: { v: 1, keys: [] } }), null]) {
     r = run(doc);
     assert.deepEqual([r(200).cls, r(300).cls, r(100).cls], [null, null, "heavy"], "no usable classes: waiters show no class; a running record keeps its own");
@@ -812,13 +823,38 @@ test("observation: a waiter's class comes from a fresh observer's classes; absen
   r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light" } } } }), 1100);
   assert.equal(r(200).cls, null, "an expired sample gives no class");
   // the wrapper looks up no class without the arbiter (one slot, or outside Git / measuring off): no chip either
-  for (const why of ["one_slot", "no_arbiter"]) {
+  // and none for a run that is not (or no longer) waiting for a parallel seat: an older wrapper's record, or one the
+  // arbiter sent down the serial path, whatever the observer says later
+  for (const why of [{ class_reason: "one_slot", mode: "serial", proto: 2 }, { class_reason: "no_arbiter", mode: "serial", proto: 2 },
+    { class_reason: "observer", mode: "serial", proto: 2 }, {}, { mode: "parallel" }, { mode: "parallel", proto: 1 }]) {
     const p = provider();
-    record(p, { pid: 200, pstart: S2, state: "waiting", queued_at: 50, key: "KLIGHT", class_reason: why });
+    record(p, { pid: 200, pstart: S2, state: "waiting", queued_at: 50, key: "KLIGHT", ...why });
     observerFile(p, sample({ classes: { v: 1, keys: { KLIGHT: { class: "light" } } } }));
     const out = readTests({ paths: p, processRows: () => ROWS, step: () => null, now: 1003 });
-    assert.equal(out.runs.find(r => r.pid === 200).cls, null, why);
+    assert.equal(out.runs.find(r => r.pid === 200).cls, null, JSON.stringify(why));
   }
+});
+
+test("observation: a FIFO, a symlink or a file over 1 MiB is no usable observer, and nothing blocks", { skip: process.platform === "win32" }, () => {
+  const file = p => path.join(runRootOf(p), "test-slot.observer.json");
+  const p1 = provider();
+  record(p1, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101 });
+  spawnSync("/usr/bin/mkfifo", [file(p1)]);
+  const t0 = Date.now();
+  assert.equal(readTests({ paths: p1, processRows: () => ROWS, step: () => null, now: 1003 }).observer, "absent");
+  assert.ok(Date.now() - t0 < 2000, "nothing blocked on the FIFO");
+  const p2 = provider();
+  record(p2, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101 });
+  const real = path.join(runRootOf(p2), "elsewhere.json");
+  fs.writeFileSync(real, JSON.stringify(sample()));
+  fs.symlinkSync(real, file(p2));
+  assert.equal(readTests({ paths: p2, processRows: () => ROWS, step: () => null, now: 1003 }).observer, "absent", "a symlink");
+  fs.unlinkSync(file(p2));
+  const big = JSON.stringify(sample({ pad: "x".repeat(1 << 20) }));
+  fs.writeFileSync(file(p2), big);
+  assert.equal(readTests({ paths: p2, processRows: () => ROWS, step: () => null, now: 1003 }).observer, "absent", "over 1 MiB");
+  fs.writeFileSync(file(p2), JSON.stringify(sample()));
+  assert.notEqual(readTests({ paths: p2, processRows: () => ROWS, step: () => null, now: 1003 }).observer, "absent", "the control is usable");
 });
 
 test("observation: figures are joined by pid and start time, never by pid alone", () => {

@@ -405,7 +405,7 @@ const SHADOW_WAIT = {
   candidate_unmeasured: "this command has no measured budget", same_repo: "same repository as the running task",
   pressure: "memory pressure", swapout: "the machine is swapping out", cpu: "CPU", memory: "memory",
 };
-const SHADOW_TITLE = "An observation only: nothing is admitted, the queue still runs one task at a time. Whether these repositories may run together is not known.";
+const SHADOW_TITLE = "An observation only: nothing is admitted. Whether these repositories may run together is not known.";
 /** The resource line of a run: what it uses (running) or what it is expected to need (waiting). */
 function usageLine(r) {
   if (r.state === "running") {
@@ -461,9 +461,9 @@ const testsPage = {
   row: testHistoryRow, empty: () => "",
 };
 
-const CLS_TIP = { light: "Measured light: may share the machine with another light run", heavy: "Heavy: runs with no other heavy or unknown run", unknown: "Not measured yet: treated as heavy" };
+const CLS_TIP = { light: "Measured light: may share the machine with another light run", heavy: "Heavy: runs with no other heavy or unknown run", unknown: "No light history for this command: treated as heavy" };
 /** The run's class (light, heavy, unknown) and, while it runs in parallel, its seat; nothing for a value it does not know. */
-const runClass = r => `${Object.hasOwn(CLS_TIP, r.cls) ? ` <span class="cls cls-${r.cls}" title="${CLS_TIP[r.cls]}">${r.cls}</span>` : ""}${[1, 2, 3, 4].includes(r.seat) ? ` <span class="seat">seat ${r.seat}</span>` : ""}`;
+const runClass = r => `${Object.hasOwn(CLS_TIP, r.cls) ? ` <span class="cls cls-${r.cls}" title="${CLS_TIP[r.cls]}">${r.cls}</span>` : ""}${r.state === "running" && [1, 2, 3, 4].includes(r.seat) ? ` <span class="seat">seat ${r.seat}</span>` : ""}`;
 
 /** A test-slot run: Waited stops at the moment it got the slot; only the cells that still count carry data-since. */
 function testRow(r) {

@@ -441,9 +441,10 @@ export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, st
     const row = byPid.get(r.pid);
     if (!row || row.lstart !== r.pstart.replace(/\s+/g, " ").trim()) continue;
     const run = { pid: r.pid, state: r.state, label: str(r.label) || "custom", repo: str(r.repo), worktree: str(r.worktree), queuedAt: r.queued_at, runningAt: r.state === "running" ? r.running_at : null, step: null,
-      seat: SEATS.has(r.seat) ? r.seat : null, cls: r.state === "running" && CLASSES.has(r.class) ? r.class : null };
-    // without the arbiter the wrapper looks up no class, so the observer's would mislead
-    if (keys && typeof r.key === "string" && r.class_reason !== "one_slot" && r.class_reason !== "no_arbiter") keys.set(r.pid, r.key);
+      seat: r.state === "running" && SEATS.has(r.seat) ? r.seat : null, cls: r.state === "running" && CLASSES.has(r.class) ? r.class : null };
+    // only a waiter of this wrapper's protocol still waiting for a parallel seat has its class looked up: an older
+    // wrapper's record, or one sent down the serial path (one slot, no arbiter, no observer), runs alone whatever it is
+    if (keys && typeof r.key === "string" && r.proto === 2 && r.mode === "parallel") keys.set(r.pid, r.key);
     if (r.state === "running") {
       const pids = stepCandidates(rows, r.pid, r.payload);
       if (pids.length) run.step = step(pids);
@@ -469,10 +470,33 @@ const runRoot = paths => path.dirname(paths.dir);
  *  old sample) or {state: "unusable"} (missing, malformed, stamped in the future, or not the process it names).
  *  `rows` are this snapshot's process rows when it has any (some record exists); without them age alone decides,
  *  so an idle dashboard starts no ps for this. */
-export function readObserver(paths, now, rows, readFile = fs.readFileSync) {
+const OBSERVER_MAX = 1 << 20; // the wrapper's cap: a larger file is no usable observer for it either
+
+/** The observer's file as the wrapper reads it: never blocking (a FIFO), no symlink, a regular file up to the cap. */
+function readObserverFile(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > OBSERVER_MAX) throw new Error(`${file} is not a usable observer file`);
+    const b = fs.readFileSync(fd);
+    if (b.length > OBSERVER_MAX) throw new Error(`${file} grew past the cap`);
+    return b.toString("utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The wrapper's test for `classes`: version the number 1, and every entry light or heavy with a median that is
+ *  absent, null or a plain non-negative number. One bad entry voids the map, as it does for the wrapper. */
+const MEDIAN = /^[0-9]+(\.[0-9]+)?$/;
+const classesOk = c => !!c && typeof c === "object" && c.v === 1 && !!c.keys && typeof c.keys === "object" && !Array.isArray(c.keys)
+  && Object.values(c.keys).every(e => !!e && typeof e === "object" && !Array.isArray(e) && (e.class === "light" || e.class === "heavy")
+    && (e.seconds == null || (typeof e.seconds === "number" && MEDIAN.test(JSON.stringify(e.seconds)))));
+
+export function readObserver(paths, now, rows) {
   let doc;
   try {
-    doc = JSON.parse(readFile(path.join(runRoot(paths), "test-slot.observer.json"), "utf8"));
+    doc = JSON.parse(readObserverFile(path.join(runRoot(paths), "test-slot.observer.json")));
   } catch {
     return { state: "unusable" };
   }
@@ -549,12 +573,13 @@ export function readTests({ paths = testSlotPaths(), processRows = psRows, step 
     if (r.state === "running") r.usage = null;
     else r.est = null;
   }
-  const o = readObserver(paths, now, out.runs.length ? rows : null, readFile);
+  const o = readObserver(paths, now, out.runs.length ? rows : null);
   if (o.state !== "fresh") {
     if (o.state === "expired") for (const r of out.runs) if (r.state === "running" && !r.exited) r.usage = { stale: true };
     return { ...out, observer: "absent", host: null, vm: null, history };
   }
   const d = o.doc;
+  const classes = classesOk(d.classes) ? d.classes : null;
   const same = (e, r) => e && e.pid === r.pid && typeof e.pstart === "string" && startOf(e.pstart) === r.pstart;
   // records carry the start time the dashboard matched against the process table
   const recStart = new Map();
@@ -569,11 +594,7 @@ export function readTests({ paths = testSlotPaths(), processRows = psRows, step 
       }
     } else {
       // the class the wrapper would give it now: from the observer's published classes; a key not there is unknown
-      const c = d.classes;
-      if (c && c.v === 1 && c.keys && typeof c.keys === "object" && !Array.isArray(c.keys)) {
-        const e = keys.has(r.pid) && Object.hasOwn(c.keys, keys.get(r.pid)) ? c.keys[keys.get(r.pid)] : null;
-        if (keys.has(r.pid)) r.cls = e && (e.class === "light" || e.class === "heavy") ? e.class : "unknown";
-      }
+      if (classes && keys.has(r.pid)) r.cls = Object.hasOwn(classes.keys, keys.get(r.pid)) ? classes.keys[keys.get(r.pid)].class : "unknown";
       const w = mine(d.waiters, r);
       if (w && EST_STATES.has(w.est_state)) r.est = { state: w.est_state, mb: n0(w.est_mb), cores: n0(w.est_cores), seconds: n0(w.est_s), n: n0(w.est_n) };
     }
