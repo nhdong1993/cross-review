@@ -131,14 +131,14 @@
 
 <section id="tests" class="view">
   <h1>Tests on this machine</h1>
-  <div class="sub">The machine-wide test queue (test-slot): one heavy test or build runs at a time, in any workspace; the others wait for it. Updates live.</div>
+  <div class="sub">The machine-wide test queue (test-slot): one heavy test or build runs at a time, in any workspace; with more than one parallel slot, tests measured as light from other repositories run beside it, and the rest wait. Updates live.</div>
   <p class="note" id="test-observer" hidden>Resource observer is not running — figures and estimates are unavailable. Setup is in the agent-rules README (<code>bin/test-slot-usage</code>).</p>
   <div id="test-host"></div>
   <table class="gap">
     <thead><tr><th class="w-state">State</th><th>Run</th><th class="sm-hide">Workspace</th><th class="sm-hide">Command</th><th class="num w-for">Waited</th><th class="num w-for">Running</th></tr></thead>
     <tbody id="test-runs"></tbody>
   </table>
-  <p class="sub small">Defaults for the queue (workers, wait, kill grace) are under <a href="#/settings">Settings → Testing</a>.</p>
+  <p class="sub small">Defaults for the queue (workers, wait, kill grace, parallel slots) are under <a href="#/settings">Settings → Testing</a>.</p>
   <div id="test-history-block" hidden>
     <h2>Recent runs</h2>
     <table>
@@ -201,8 +201,9 @@
       <div><label for="f-ts-jobs">Workers</label></div><div><input type="number" id="f-ts-jobs" min="1" step="1" inputmode="numeric"><div class="help">Worker processes one test run may use (Vitest, Cargo, Go, pytest-xdist).</div></div>
       <div><label for="f-ts-wait">Wait for the slot</label></div><div><input type="number" id="f-ts-wait" min="0" step="1" inputmode="numeric"> seconds<div class="help">How long a run queues before it gives up without running. 0 gives up at once.</div></div>
       <div><label for="f-ts-grace">Kill grace</label></div><div><input type="number" id="f-ts-grace" min="0" step="1" inputmode="numeric"> seconds<div class="help">After a cancelled run is asked to stop, how long it gets before it is killed.</div></div>
+      <div><label for="f-ts-slots">Parallel slots</label></div><div><input type="number" id="f-ts-slots" min="1" max="4" step="1" inputmode="numeric"><div class="help">One heavy or unknown run at a time; the other slots run measured-light tests from other repositories.</div></div>
     </div>
-    <p class="sub small">For every workspace on this computer, from the next run on. Saved in <span class="mono" id="ts-path"></span>; a <span class="mono">TEST_SLOT_*</span> value set for a run still wins. <span class="warn" id="ts-invalid"></span></p>
+    <p class="sub small">For every workspace on this computer, from the next run on. Saved in <span class="mono" id="ts-path"></span>; a <span class="mono">TEST_SLOT_*</span> value set for a run still wins, except Parallel slots. <span class="warn" id="ts-invalid"></span></p>
   </div>
 
   <div class="actions">

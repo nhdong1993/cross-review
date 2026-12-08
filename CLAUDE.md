@@ -193,6 +193,11 @@ Besides the prompts and outputs, a session keeps what the dashboard needs to ret
 
 ## Breaking Changes
 
+### unreleased: Parallel slots in Settings → Testing; class and seat on the Tests tab
+- **Setting**: Testing gains **Parallel slots** (`TEST_SLOT_SLOTS`, 1–4, default 1) in `<agents>/test-slot.conf`; a save outside 1–4 gets 400 ("Parallel slots must be a whole number from 1 to 4"). Unlike the other Testing keys, an environment value never overrides it (agent-rules `bin/test-slot` reads it from the file only). The conf is opened without blocking and read only when it is a regular file: a FIFO or directory there shows the settings as unreadable and a save refuses it, instead of hanging the dashboard.
+- **Tests tab**: each run shows its class chip (`light`, `heavy`, `unknown`) and, while it runs in parallel, `seat n`. A running run's class and seat come from its record (`class`, `seat`); a waiter's class from a fresh observer's `classes.keys[<its key>]` (a key not listed is `unknown`; no fresh observer or no usable `classes`: no chip). A value outside those sets shows nothing. The record's key is read but never published.
+- **Going back**: set Parallel slots to 1, wait until the running parallel runs end, then remove the `TEST_SLOT_SLOTS` line (an older pack reports the file as having ignored lines; an older wrapper warns once per run).
+
 ### unreleased: caller → worker chips; archived summaries keep the caller
 - **Dashboard**: In progress and History get a Who column (from 601px; on phones the pair sits under the state) with two letter chips, caller → worker (`CC ➜ CX`: Claude Code called Codex), coloured per CLI; an unknown client shows its first letter, a session with no caller (the CLI) `?`. The session page shows the pair beside its Session heading and puts the worker's chip on the Reviewer avatar and the caller's on the Agent avatar in the thread. The worker chip of a running row bobs (not under reduced motion; it straightens on hover). No row is taller than before. No brand logos.
 - **Archive**: `~/.cross-review/history/<key>.json` gains an optional `caller: {name, title|null}`, written at each `end` from now on; `v` stays 1. A summary written before shows `?`; a damaged `caller` is dropped on reading and the row stays.

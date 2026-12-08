@@ -461,6 +461,10 @@ const testsPage = {
   row: testHistoryRow, empty: () => "",
 };
 
+const CLS_TIP = { light: "Measured light: may share the machine with another light run", heavy: "Heavy: runs with no other heavy or unknown run", unknown: "Not measured yet: treated as heavy" };
+/** The run's class (light, heavy, unknown) and, while it runs in parallel, its seat; nothing for a value it does not know. */
+const runClass = r => `${Object.hasOwn(CLS_TIP, r.cls) ? ` <span class="cls cls-${r.cls}" title="${CLS_TIP[r.cls]}">${r.cls}</span>` : ""}${[1, 2, 3, 4].includes(r.seat) ? ` <span class="seat">seat ${r.seat}</span>` : ""}`;
+
 /** A test-slot run: Waited stops at the moment it got the slot; only the cells that still count carry data-since. */
 function testRow(r) {
   const running = r.state === "running";
@@ -473,7 +477,7 @@ function testRow(r) {
     : `<td class="num mono" data-since="${Number(r.queuedAt) || 0}">${clock(nowS() - r.queuedAt)}</td>`;
   const ran = running ? `<td class="num mono" data-since="${Number(r.runningAt) || 0}">${clock(nowS() - r.runningAt)}</td>` : `<td class="num soft">—</td>`;
   return `<tr><td>${st(running ? "running" : "waiting", running ? "running" : "waiting")}</td>
-    <td class="run">${esc(r.label)}${line3 ? `<div class="line2 usage">${r.state === "running" ? esc(line3) : line3}</div>` : ""}${line2 ? `<div class="line2 sm-only">${esc(line2)}</div>` : ""}</td>
+    <td class="run">${esc(r.label)}${runClass(r)}${line3 ? `<div class="line2 usage">${r.state === "running" ? esc(line3) : line3}</div>` : ""}${line2 ? `<div class="line2 sm-only">${esc(line2)}</div>` : ""}</td>
     <td class="soft brk sm-hide">${esc(where)}</td><td class="soft brk sm-hide">${esc(step || DASH)}</td>${waited}${ran}</tr>`;
 }
 
@@ -1588,7 +1592,7 @@ async function uploadAvatar(input) {
 
 // ---------- Testing (test-slot defaults; global only, saved one key at a time) ----------
 
-const TS_FIELDS = { "f-ts-jobs": "TEST_SLOT_JOBS", "f-ts-wait": "TEST_SLOT_WAIT", "f-ts-grace": "TEST_SLOT_KILL_GRACE" };
+const TS_FIELDS = { "f-ts-jobs": "TEST_SLOT_JOBS", "f-ts-wait": "TEST_SLOT_WAIT", "f-ts-grace": "TEST_SLOT_KILL_GRACE", "f-ts-slots": "TEST_SLOT_SLOTS" };
 let tsChain = Promise.resolve(); // never rejects: each save catches its own failure
 let tsPending = 0;
 const tsFailed = new Map(); // Testing key → why its last save failed, until a later save of that key works

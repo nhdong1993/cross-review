@@ -1524,6 +1524,56 @@ async function testSlotChecks(browser) {
     await d.close();
   }
 
+  // Parallel slots: a light run on seat 2, a heavy one on seat 1 and a waiter the observer does not know (unknown);
+  // every chip fits at 390, 768 and 1400 px and its text reaches 4.5:1 against what is behind it; the setting saves 1-4
+  const q = install("agents-par");
+  const qrec = r => fs.writeFileSync(path.join(q.dir, `${r.pid}.json`), JSON.stringify({ v: 1, pstart: "A", ...r }));
+  qrec({ pid: 2001, state: "running", queued_at: now - 30, running_at: now - 20, payload: 2011, label: "cargo test", repo: "orchard", worktree: "main", mode: "parallel", seat: 1, class: "heavy" });
+  qrec({ pid: 2002, state: "running", queued_at: now - 20, running_at: now - 10, payload: 2012, label: "vitest", repo: "quarry", worktree: "feature-long-branch-name", mode: "parallel", seat: 2, class: "light" });
+  qrec({ pid: 2003, state: "waiting", queued_at: now - 5, label: "pytest", repo: "meadow", worktree: "main" });
+  const qrows = [2001, 2002, 2003].map(pid => ({ pid, ppid: 1, lstart: "A" }));
+  // the waiter's class comes from the observer's classes in readTests (unit-tested there); here it is set as readTests would
+  const qRuns = () => { const o = readTestRuns({ paths: q, processRows: () => qrows, step: () => null }); for (const r of o.runs) if (r.state === "waiting") r.cls = "unknown"; return o; };
+  const d3 = await startDashboard({ root: tsRoot, port: 0, open: false, discoveryFile: null, catalogs, tickMs: 300, testSlot: q, testRuns: qRuns });
+  try {
+    const ratio = `(() => {
+      const lum = c => { const [r, g, b] = c.match(/[\\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const bg = e => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/rgba\\(.*, 0\\)$|transparent/.test(c)) return c; } return "rgb(255, 255, 255)"; };
+      return [...document.querySelectorAll("#test-runs .cls")].map(e => { const a = lum(getComputedStyle(e).color), b = lum(bg(e)); return [e.textContent, Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100]; });
+    })()`;
+    for (const [w, h] of [[1400, 900], [768, 1000], [390, 844]]) {
+      const pg = await browser.newPage(w, h);
+      await pg.goto(`${d3.url}#/tests`);
+      await pg.waitFor(`document.querySelectorAll("#test-runs .cls").length === 3`);
+      assert.deepEqual(await pg.evaluate(`[...document.querySelectorAll("#test-runs tr")].map(tr => [...tr.querySelectorAll(".cls, .seat")].map(e => e.textContent))`),
+        [["heavy", "seat 1"], ["light", "seat 2"], ["unknown"]], `chips at ${w}px`);
+      for (const [cls, r] of await pg.evaluate(ratio)) assert.ok(r >= 4.5, `${cls} chip contrast ${r}:1 at ${w}px`);
+      const m = await pg.evaluate(`(() => ({ w: innerWidth, page: document.documentElement.scrollWidth, right: Math.max(...[...document.querySelectorAll("#tests table, #test-runs .cls, #test-runs .seat")].map(e => e.getBoundingClientRect().right)) }))()`);
+      assert.ok(m.page <= m.w && m.right <= m.w + 1, `Tests tab with chips fits ${w}px: ${JSON.stringify(m)}`);
+      await pg.screenshot(path.join(shots, `tests-tab-slots-${w}.png`));
+      await pg.goto(`${d3.url}#/settings`);
+      await pg.waitFor(`document.getElementById("testing-block").classList.contains("on") && document.getElementById("f-ts-slots").value === "1"`);
+      // the Testing block itself (its long conf path included); other Settings blocks are not part of this change
+      const s = await pg.evaluate(`(() => { const r = id => document.getElementById(id).getBoundingClientRect(); return { w: innerWidth, block: Math.max(...[...document.querySelectorAll("#testing-block, #testing-block *")].map(e => e.getBoundingClientRect().right)), slots: r("f-ts-slots").height, jobs: r("f-ts-jobs").height, right: r("f-ts-slots").right }; })()`);
+      assert.ok(s.block <= s.w && s.right <= s.w && s.slots === s.jobs, `Parallel slots field at ${w}px: ${JSON.stringify(s)}`);
+      await pg.evaluate(`document.getElementById("f-ts-slots").scrollIntoView({ block: "center" })`);
+      await pg.screenshot(path.join(shots, `settings-slots-${w}.png`));
+    }
+    const page = await browser.newPage(1400, 900);
+    await page.goto(`${d3.url}#/settings`);
+    await page.waitFor(`document.getElementById("f-ts-slots").value === "1"`);
+    assert.match(await page.evaluate(`document.querySelector("#testing-block p.sub").textContent`), /still wins, except Parallel slots\./);
+    const set = (id, v) => page.evaluate(`(() => { const i = document.getElementById(${JSON.stringify(id)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await set("f-ts-slots", "3");
+    await page.waitFor(SAVED);
+    assert.equal(fs.readFileSync(q.conf, "utf8"), "TEST_SLOT_SLOTS=3\n");
+    await set("f-ts-slots", "5");
+    await page.waitFor(`/Not saved: Parallel slots must be a whole number from 1 to 4/.test(document.getElementById("save-state").textContent)`);
+    assert.equal(fs.readFileSync(q.conf, "utf8"), "TEST_SLOT_SLOTS=3\n");
+  } finally {
+    await d3.close();
+  }
+
   // not set up: no panel, no Testing
   const bare = testSlotPaths({ CROSS_REVIEW_AGENTS_DIR: path.join(tmp, "no-agents") });
   const d2 = await startDashboard({ root: tsRoot, port: 0, open: false, discoveryFile: null, catalogs, testSlot: bare });

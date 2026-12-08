@@ -76,6 +76,8 @@ const CONF = [
   ["NUL inside the last value", "TEST_SLOT_JOBS=3\nTEST_SLOT_JOBS=5\u00006\n", 2, true],
   ["NUL in another key", "TEST_SLOT_JOBS=4\nTEST_SLOT_WAIT=1\u00002\n", 4, true],
 ];
+// Parallel slots: 1 to 4, as the wrapper reads TEST_SLOT_SLOTS (agent-rules bin/test-slot read_conf)
+const SLOTS = [["0", null], ["1", 1], ["4", 4], ["5", null], ["01", 1], [" 2", null], ["2a", null], ["", null]];
 
 test("saved defaults follow test-slot's contract", () => {
   for (const [name, text, jobs, warn] of CONF) {
@@ -90,6 +92,36 @@ test("saved defaults follow test-slot's contract", () => {
   fs.writeFileSync(p.conf, "TEST_SLOT_JOBS=4\nTEST_SLOT_WAIT=x\n");
   assert.deepEqual(readTestSlotConf(p).values, { ...TEST_SLOT_DEFAULTS, TEST_SLOT_JOBS: 4 });
   assert.equal(readTestSlotConf(p).invalid, true);
+});
+
+test("Parallel slots: 1 to 4 only, like the wrapper; default 1; a save outside that range is refused", async () => {
+  for (const [raw, want] of SLOTS) {
+    const { saved, invalid } = parseTestSlotConf(`TEST_SLOT_SLOTS=${raw}\n`);
+    assert.equal(saved.TEST_SLOT_SLOTS ?? null, want, JSON.stringify(raw));
+    assert.equal(invalid, want === null, JSON.stringify(raw));
+  }
+  assert.equal(TEST_SLOT_DEFAULTS.TEST_SLOT_SLOTS, 1);
+  const p = provider();
+  for (const bad of [0, 5, "2a", " 2", -1]) {
+    await assert.rejects(saveTestSlotKey("TEST_SLOT_SLOTS", bad, p), e => e.status === 400 && e.message === "Parallel slots must be a whole number from 1 to 4");
+  }
+  fs.writeFileSync(p.conf, "TEST_SLOT_JOBS=3\n");
+  assert.equal((await saveTestSlotKey("TEST_SLOT_SLOTS", "03", p)).values.TEST_SLOT_SLOTS, 3);
+  assert.equal(fs.readFileSync(p.conf, "utf8"), "TEST_SLOT_JOBS=3\nTEST_SLOT_SLOTS=3\n");
+  // a large commented conf: read whole, no size cap (the wrapper reads 65,573 bytes the same way)
+  const big = "TEST_SLOT_JOBS=2\n" + "# padding\n".repeat(6550) + "TEST_SLOT_SLOTS=3\n";
+  fs.writeFileSync(p.conf, big);
+  assert.equal(readTestSlotConf(p).values.TEST_SLOT_SLOTS, 3);
+});
+
+test("a FIFO at the config path is reported unreadable at once, and a save refuses it", { skip: process.platform === "win32" }, async () => {
+  const p = provider();
+  spawnSync("/usr/bin/mkfifo", [p.conf]);
+  const t0 = Date.now();
+  assert.deepEqual(readTestSlotConf(p), { available: true, error: true });
+  await assert.rejects(saveTestSlotKey("TEST_SLOT_SLOTS", 2, p));
+  assert.ok(Date.now() - t0 < 2000, "nothing blocked on the FIFO");
+  assert.ok(fs.statSync(p.conf).isFIFO(), "the FIFO is left in place");
 });
 
 // ---- availability: hidden, empty, unreadable ----
@@ -167,7 +199,7 @@ test("runs: running first, waiters by queue time; dead, reused and malformed rec
   const before = fs.readdirSync(p.dir).sort();
   const out = readTestRuns({ paths: p, processRows: () => rows, step: () => null });
   assert.deepEqual(out.runs.map(r => r.pid), [100, 300, 200]);
-  assert.deepEqual(out.runs[0], { pid: 100, state: "running", label: "cargo test", repo: "app", worktree: "feature", queuedAt: 30, runningAt: 35, step: null });
+  assert.deepEqual(out.runs[0], { pid: 100, state: "running", label: "cargo test", repo: "app", worktree: "feature", queuedAt: 30, runningAt: 35, step: null, seat: null, cls: null });
   assert.equal(out.runs[1].runningAt, null);
   assert.ok(!("dir" in out.runs[0]), "the full directory path is not published");
   assert.deepEqual(fs.readdirSync(p.dir).sort(), before);
@@ -697,6 +729,20 @@ test("every dashboard fixture, demo and screenshot entry point drops an inherite
 
 const S1 = "Wed Nov 25 10:00:00 2026", S2 = "Wed Nov 25 10:00:01 2026", S3 = "Wed Nov 25 10:00:02 2026", SO = "Wed Nov 25 09:00:00 2026";
 const runRootOf = p => path.dirname(p.dir);
+test("runs: a running record's seat (1-4) and class (light, heavy, unknown); anything else shows nothing", () => {
+  const p = provider();
+  const rows = [];
+  const cases = [[1, "light", 1, "light"], [2, "heavy", 2, "heavy"], [4, "unknown", 4, "unknown"], [0, "medium", null, null], [5, 7, null, null], ["2", null, null, null], [1.5, "", null, null]];
+  cases.forEach(([seat, cls], i) => {
+    const pid = 1000 + i;
+    record(p, { pid, pstart: "x", state: "running", queued_at: i, running_at: i, seat, class: cls });
+    rows.push({ pid, ppid: 1, lstart: "x" });
+  });
+  const out = readTestRuns({ paths: p, processRows: () => rows, step: () => null });
+  assert.deepEqual(out.runs.map(r => [r.seat, r.cls]), cases.map(c => [c[2], c[3]]));
+  assert.ok(out.runs.every(r => !("key" in r)), "the command's key is not published");
+});
+
 const observerFile = (p, doc) => fs.writeFileSync(path.join(runRootOf(p), "test-slot.observer.json"), typeof doc === "string" ? doc : JSON.stringify(doc));
 const historyFile = p => path.join(runRootOf(p), "test-slot.history.jsonl");
 /** A sample of observer 900 for the queue of `observed()`: 100 runs, 300 is the head (queued first), 200 waits. */
@@ -743,6 +789,28 @@ test("observation: a fresh sample gives usage, estimates, the head's decision an
   assert.deepEqual(b.out.host, { ncpu: 8, idleCores: null, pressure: 1, availMb: null, swapoutPagesS: null, swapinPagesS: null });
   const c = observed({ doc: sample({ runs: [{ pid: 100, pstart: S1, tree: null, peak: { cpu_pct: 1, mem_mb: 2, samples: 3 } }] }) });
   assert.equal(c.run(100).usage.tree, null, "a tick without a tree stays missing");
+});
+
+test("observation: a waiter's class comes from a fresh observer's classes; absent is unknown, unusable is nothing", () => {
+  const run = (doc, now = 1003) => {
+    const p = provider();
+    record(p, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101, seat: 2, class: "heavy" });
+    record(p, { pid: 200, pstart: S2, state: "waiting", queued_at: 50, key: "KLIGHT" });
+    record(p, { pid: 300, pstart: S3, state: "waiting", queued_at: 40, key: "KNEW" });
+    if (doc) observerFile(p, doc);
+    const out = readTests({ paths: p, processRows: () => ROWS, step: () => null, now });
+    return pid => out.runs.find(r => r.pid === pid);
+  };
+  let r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light", seconds: 12 }, KNEW2: { class: "heavy" } } } }));
+  assert.deepEqual([r(100).cls, r(100).seat, r(200).cls, r(300).cls], ["heavy", 2, "light", "unknown"]);
+  r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "medium" } } } }));
+  assert.equal(r(200).cls, "unknown", "a class outside light/heavy is not passed on");
+  for (const doc of [sample(), sample({ classes: { v: 2, keys: {} } }), sample({ classes: { v: 1, keys: [] } }), null]) {
+    r = run(doc);
+    assert.deepEqual([r(200).cls, r(300).cls, r(100).cls], [null, null, "heavy"], "no usable classes: waiters show no class; a running record keeps its own");
+  }
+  r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light" } } } }), 1100);
+  assert.equal(r(200).cls, null, "an expired sample gives no class");
 });
 
 test("observation: figures are joined by pid and start time, never by pid alone", () => {

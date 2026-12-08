@@ -15,8 +15,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-export const TEST_SLOT_KEYS = ["TEST_SLOT_JOBS", "TEST_SLOT_WAIT", "TEST_SLOT_KILL_GRACE"];
-export const TEST_SLOT_DEFAULTS = { TEST_SLOT_JOBS: 2, TEST_SLOT_WAIT: 100, TEST_SLOT_KILL_GRACE: 10 };
+export const TEST_SLOT_KEYS = ["TEST_SLOT_JOBS", "TEST_SLOT_WAIT", "TEST_SLOT_KILL_GRACE", "TEST_SLOT_SLOTS"];
+export const TEST_SLOT_DEFAULTS = { TEST_SLOT_JOBS: 2, TEST_SLOT_WAIT: 100, TEST_SLOT_KILL_GRACE: 10, TEST_SLOT_SLOTS: 1 };
 
 /** Where test-slot lives: CROSS_REVIEW_AGENTS_DIR, else ~/.agents. Queue, records and config share that root. */
 export function testSlotPaths(env = process.env) {
@@ -39,7 +39,7 @@ export function testSlotState(p = testSlotPaths()) {
 // ---- saved defaults: the same contract as bin/test-slot (and its selftest's fixture table) ----
 
 /** A saved value as test-slot reads it: digits only, leading zeros dropped, at most 15 digits, jobs >= 1,
- *  wait <= 4294967295. Returns the number, or null when test-slot would ignore it. */
+ *  wait <= 4294967295, slots 1 to 4. Returns the number, or null when test-slot would ignore it. */
 export function savedValue(key, raw) {
   // a digit string (as in the file) or a whole number (as JSON sends it); never an array, object, boolean or null
   if (typeof raw === "number" && !(Number.isSafeInteger(raw) && raw >= 0)) return null;
@@ -51,6 +51,7 @@ export function savedValue(key, raw) {
   const n = Number(x);
   if (key === "TEST_SLOT_JOBS" && n < 1) return null;
   if (key === "TEST_SLOT_WAIT" && n > 4294967295) return null;
+  if (key === "TEST_SLOT_SLOTS" && (n < 1 || n > 4)) return null;
   return n;
 }
 
@@ -62,7 +63,7 @@ export function parseTestSlotConf(text) {
     line = line.replace(/\r$/, "");
     if (line === "" || line.startsWith("#")) continue;
     // the key is recognised whatever its value holds (a stray CR or U+2028 too), as test-slot does; the value is checked below
-    const m = /^(TEST_SLOT_JOBS|TEST_SLOT_WAIT|TEST_SLOT_KILL_GRACE)=([\s\S]*)$/.exec(line);
+    const m = /^(TEST_SLOT_JOBS|TEST_SLOT_WAIT|TEST_SLOT_KILL_GRACE|TEST_SLOT_SLOTS)=([\s\S]*)$/.exec(line);
     if (m) raw[m[1]] = m[2];
     else invalid = true;
   }
@@ -76,16 +77,34 @@ export function parseTestSlotConf(text) {
   return { saved, invalid };
 }
 
-/** The Testing settings: what a run without TEST_SLOT_* in its environment would use. */
+/** The config's bytes as test-slot reads them: opened without blocking, a regular file only (a FIFO or a directory
+ *  is an error, never a wait); "" when there is none. */
+function readConf(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+  } catch (e) {
+    if (e.code === "ENOENT") return "";
+    throw e;
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw Object.assign(new Error(`${file} is not a regular file`), { code: "ENOTREG" });
+    return fs.readFileSync(fd, "latin1"); // one char per byte; the keys and digits are ASCII
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The Testing settings: what a run without TEST_SLOT_* in its environment would use (Parallel slots: always). */
 export function readTestSlotConf(p = testSlotPaths()) {
   const state = testSlotState(p);
   if (state === "no") return { available: false };
   if (state === "error") return { available: true, error: true };
-  let text = "";
+  let text;
   try {
-    text = fs.readFileSync(p.conf, "latin1"); // bytes, as test-slot reads them; the keys and digits are ASCII
-  } catch (e) {
-    if (e.code !== "ENOENT") return { available: true, error: true };
+    text = readConf(p.conf);
+  } catch {
+    return { available: true, error: true };
   }
   const { saved, invalid } = parseTestSlotConf(text);
   return { available: true, values: { ...TEST_SLOT_DEFAULTS, ...saved }, saved, invalid };
@@ -190,7 +209,7 @@ function writeNew(file, text) {
 export async function saveTestSlotKey(key, value, p = testSlotPaths()) {
   if (!TEST_SLOT_KEYS.includes(key)) throw new TestSlotError(400, `key must be one of ${TEST_SLOT_KEYS.join(", ")}`);
   const n = savedValue(key, value);
-  if (n === null) throw new TestSlotError(400, key === "TEST_SLOT_JOBS" ? "Workers must be a whole number from 1" : key === "TEST_SLOT_WAIT" ? "Wait must be a whole number of seconds up to 4294967295" : "Kill grace must be a whole number of seconds");
+  if (n === null) throw new TestSlotError(400, key === "TEST_SLOT_JOBS" ? "Workers must be a whole number from 1" : key === "TEST_SLOT_WAIT" ? "Wait must be a whole number of seconds up to 4294967295" : key === "TEST_SLOT_SLOTS" ? "Parallel slots must be a whole number from 1 to 4" : "Kill grace must be a whole number of seconds");
   const state = testSlotState(p);
   if (state !== "yes") throw new TestSlotError(409, state === "no" ? "test-slot is not set up on this machine" : `cannot read ${p.dir}`);
   // The lock is published complete (owner pid and start time) by linking a finished private file, as token.js does
@@ -230,12 +249,7 @@ export async function saveTestSlotKey(key, value, p = testSlotPaths()) {
     // removing run/test-slot.d switches the integration off: a save that waited meanwhile writes nothing
     const now = testSlotState(p);
     if (now !== "yes") throw new TestSlotError(409, now === "no" ? "test-slot is not set up on this machine" : `cannot read ${p.dir}`);
-    let text = "";
-    try {
-      text = fs.readFileSync(p.conf, "latin1"); // one char per byte: lines not edited are written back unchanged
-    } catch (e) {
-      if (e.code !== "ENOENT") throw e;
-    }
+    const text = readConf(p.conf); // one char per byte: lines not edited are written back unchanged
     // Each line keeps its own ending (\r\n, \n, or none at the end). The key's first line gets the new value with
     // that line's ending, its other lines go whole, every other line stays byte for byte; a new key is added last,
     // after a line break only if the last line had none.
@@ -385,7 +399,11 @@ const str = x => (typeof x === "string" ? x : "");
 
 /** The queue now: running first, then waiting by the time they queued. Records whose pid is gone or now belongs to
  *  another process are skipped (never deleted: the wrapper prunes them). */
-export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, step = readStep } = {}) {
+const SEATS = new Set([1, 2, 3, 4]);
+const CLASSES = new Set(["light", "heavy", "unknown"]);
+
+/** `keys` (optional Map) receives each listed run's command key, which is never published. */
+export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, step = readStep, keys = null } = {}) {
   const state = testSlotState(paths);
   if (state === "no") return { available: false };
   if (state === "error") return { available: true, error: true, runs: [] };
@@ -422,7 +440,9 @@ export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, st
   for (const r of recs) {
     const row = byPid.get(r.pid);
     if (!row || row.lstart !== r.pstart.replace(/\s+/g, " ").trim()) continue;
-    const run = { pid: r.pid, state: r.state, label: str(r.label) || "custom", repo: str(r.repo), worktree: str(r.worktree), queuedAt: r.queued_at, runningAt: r.state === "running" ? r.running_at : null, step: null };
+    const run = { pid: r.pid, state: r.state, label: str(r.label) || "custom", repo: str(r.repo), worktree: str(r.worktree), queuedAt: r.queued_at, runningAt: r.state === "running" ? r.running_at : null, step: null,
+      seat: SEATS.has(r.seat) ? r.seat : null, cls: r.state === "running" && CLASSES.has(r.class) ? r.class : null };
+    if (keys && typeof r.key === "string") keys.set(r.pid, r.key);
     if (r.state === "running") {
       const pids = stepCandidates(rows, r.pid, r.payload);
       if (pids.length) run.step = step(pids);
@@ -515,7 +535,8 @@ const tree = t => (t && typeof t === "object" ? { n: n0(t.n), cpuPct: n0(t.cpu_p
  *  shadow decision is attached only to the pair it was computed for. History does not depend on any of it. */
 export function readTests({ paths = testSlotPaths(), processRows = psRows, step = readStep, now = Math.floor(Date.now() / 1000), readFile = fs.readFileSync } = {}) {
   let rows; // set only when readTestRuns needed the process table: an empty queue costs no ps
-  const out = readTestRuns({ paths, processRows: () => (rows = processRows()), step });
+  const keys = new Map();
+  const out = readTestRuns({ paths, processRows: () => (rows = processRows()), step, keys });
   if (!out.available) return out;
   const history = readHistory(paths, readFile);
   if (out.error) return { ...out, observer: "absent", host: null, vm: null, history };
@@ -546,6 +567,12 @@ export function readTests({ paths = testSlotPaths(), processRows = psRows, step 
         r.usage = { at: d.at, tree: tree(e.tree), peak: { cpuPct: n0(p.cpu_pct), memMb: n0(p.mem_mb), samples: n0(p.samples), memLow: p.mem_low === true }, partial: e.partial === true };
       }
     } else {
+      // the class the wrapper would give it now: from the observer's published classes; a key not there is unknown
+      const c = d.classes;
+      if (c && c.v === 1 && c.keys && typeof c.keys === "object" && !Array.isArray(c.keys)) {
+        const e = keys.has(r.pid) && Object.hasOwn(c.keys, keys.get(r.pid)) ? c.keys[keys.get(r.pid)] : null;
+        r.cls = e && (e.class === "light" || e.class === "heavy") ? e.class : "unknown";
+      }
       const w = mine(d.waiters, r);
       if (w && EST_STATES.has(w.est_state)) r.est = { state: w.est_state, mb: n0(w.est_mb), cores: n0(w.est_cores), seconds: n0(w.est_s), n: n0(w.est_n) };
     }
