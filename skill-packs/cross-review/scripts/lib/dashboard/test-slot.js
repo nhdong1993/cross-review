@@ -487,11 +487,10 @@ function readObserverFile(file) {
 }
 
 /** The wrapper's test for `classes`: version the number 1, and every entry light or heavy with a median that is
- *  absent, null or a plain non-negative number. One bad entry voids the map, as it does for the wrapper. */
-const MEDIAN = /^[0-9]+(\.[0-9]+)?$/;
+ *  absent, null or a JSON number >= 0. One bad entry voids the map, as it does for the wrapper. */
 const classesOk = c => !!c && typeof c === "object" && c.v === 1 && !!c.keys && typeof c.keys === "object" && !Array.isArray(c.keys)
   && Object.values(c.keys).every(e => !!e && typeof e === "object" && !Array.isArray(e) && (e.class === "light" || e.class === "heavy")
-    && (e.seconds == null || (typeof e.seconds === "number" && MEDIAN.test(JSON.stringify(e.seconds)))));
+    && (e.seconds == null || (typeof e.seconds === "number" && e.seconds >= 0)));
 
 export function readObserver(paths, now, rows) {
   let doc;
@@ -500,7 +499,8 @@ export function readObserver(paths, now, rows) {
   } catch {
     return { state: "unusable" };
   }
-  if (!doc || doc.v !== 1 || n0(doc.at) === null || !Number.isInteger(doc.pid) || typeof doc.pstart !== "string") return { state: "unusable" };
+  // pid and stamp as the observer writes them and the wrapper accepts them: JSON integers
+  if (!doc || doc.v !== 1 || !Number.isInteger(doc.at) || doc.at < 0 || !Number.isInteger(doc.pid) || typeof doc.pstart !== "string") return { state: "unusable" };
   const age = now - doc.at;
   if (age < -AHEAD_S) return { state: "unusable" };
   if (rows) {

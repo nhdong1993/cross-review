@@ -114,13 +114,25 @@ test("Parallel slots: 1 to 4 only, like the wrapper; default 1; a save outside t
   assert.equal(readTestSlotConf(p).values.TEST_SLOT_SLOTS, 3);
 });
 
-test("a FIFO at the config path is reported unreadable at once, and a save refuses it", { skip: process.platform === "win32" }, async () => {
+/** Runs `body` (module code with `m`, the test-slot module, and `p`, the paths) in a child the parent kills after
+ *  5 s, so a reader that blocks fails the test instead of hanging the suite; returns what the child printed as JSON. */
+function inChild(p, body) {
+  const mod = new URL("../skill-packs/cross-review/scripts/lib/dashboard/test-slot.js", import.meta.url).href;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", `const m = await import(${JSON.stringify(mod)}); const p = ${JSON.stringify(p)};\n${body}`], { timeout: 5000, encoding: "utf8" });
+  assert.equal(r.error && r.error.code, undefined, "the read blocked on the FIFO (child killed after 5 s)");
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
+test("a FIFO at the config path is reported unreadable at once, and a save refuses it", { skip: process.platform === "win32" }, () => {
   const p = provider();
-  spawnSync("/usr/bin/mkfifo", [p.conf]);
-  const t0 = Date.now();
-  assert.deepEqual(readTestSlotConf(p), { available: true, error: true });
-  await assert.rejects(saveTestSlotKey("TEST_SLOT_SLOTS", 2, p), e => e.status === 409 && /not a regular file/.test(e.message));
-  assert.ok(Date.now() - t0 < 2000, "nothing blocked on the FIFO");
+  assert.equal(spawnSync("/usr/bin/mkfifo", [p.conf]).status, 0);
+  const out = inChild(p, `const read = m.readTestSlotConf(p); let save = "saved";
+    try { await m.saveTestSlotKey("TEST_SLOT_SLOTS", 2, p); } catch (e) { save = [e.status, e.message]; }
+    console.log(JSON.stringify({ read, save }));`);
+  assert.deepEqual(out.read, { available: true, error: true });
+  assert.equal(out.save[0], 409);
+  assert.match(out.save[1], /not a regular file/);
   assert.ok(fs.statSync(p.conf).isFIFO(), "the FIFO is left in place");
 });
 
@@ -809,10 +821,12 @@ test("observation: a waiter's class comes from a fresh observer's classes; absen
   assert.deepEqual([r(100).cls, r(100).seat, r(200).cls, r(300).cls], ["heavy", 2, "light", "unknown"]);
   r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light", seconds: null }, KNEW2: { class: "heavy", seconds: 12.5 } } } }));
   assert.deepEqual([r(200).cls, r(300).cls], ["light", "unknown"], "a null or decimal median is fine");
+  r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light", seconds: 0.00001 }, KNEW2: { class: "heavy", seconds: 0 } } } }));
+  assert.equal(r(200).cls, "light", "0.00001 and 0 are medians too (Perl writes the first as 1e-05)");
   // one entry the wrapper would reject voids the whole map for it: no waiter gets a class from it
   for (const keys of [{ KLIGHT: { class: "medium" } }, { KLIGHT: { class: "light" }, OTHER: { class: "medium" } },
     { KLIGHT: { class: "light", seconds: "12" } }, { KLIGHT: { class: "light" }, OTHER: { class: "heavy", seconds: -1 } },
-    { KLIGHT: { class: "light" }, OTHER: [] }]) {
+    { KLIGHT: { class: "light" }, OTHER: [] }, { KLIGHT: { class: "light", seconds: true } }]) {
     r = run(sample({ classes: { v: 1, keys } }));
     assert.deepEqual([r(200).cls, r(300).cls, r(100).cls], [null, null, "heavy"], JSON.stringify(keys));
   }
@@ -839,10 +853,9 @@ test("observation: a FIFO, a symlink or a file over 1 MiB is no usable observer,
   const file = p => path.join(runRootOf(p), "test-slot.observer.json");
   const p1 = provider();
   record(p1, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101 });
-  spawnSync("/usr/bin/mkfifo", [file(p1)]);
-  const t0 = Date.now();
-  assert.equal(readTests({ paths: p1, processRows: () => ROWS, step: () => null, now: 1003 }).observer, "absent");
-  assert.ok(Date.now() - t0 < 2000, "nothing blocked on the FIFO");
+  assert.equal(spawnSync("/usr/bin/mkfifo", [file(p1)]).status, 0);
+  const out = inChild(p1, `console.log(JSON.stringify(m.readTests({ paths: p, processRows: () => ${JSON.stringify(ROWS)}, step: () => null, now: 1003 }).observer));`);
+  assert.equal(out, "absent");
   const p2 = provider();
   record(p2, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101 });
   const real = path.join(runRootOf(p2), "elsewhere.json");
@@ -855,6 +868,13 @@ test("observation: a FIFO, a symlink or a file over 1 MiB is no usable observer,
   assert.equal(readTests({ paths: p2, processRows: () => ROWS, step: () => null, now: 1003 }).observer, "absent", "over 1 MiB");
   fs.writeFileSync(file(p2), JSON.stringify(sample()));
   assert.notEqual(readTests({ paths: p2, processRows: () => ROWS, step: () => null, now: 1003 }).observer, "absent", "the control is usable");
+});
+
+test("observation: an observer whose pid or stamp is not a JSON integer is unusable", () => {
+  for (const over of [{ pid: "900" }, { at: "1000" }, { at: 1000.5 }, { at: -1 }]) {
+    assert.equal(observed({ doc: sample(over) }).out.observer, "absent", JSON.stringify(over));
+  }
+  assert.notEqual(observed({ doc: sample() }).out.observer, "absent", "the control is usable");
 });
 
 test("observation: figures are joined by pid and start time, never by pid alone", () => {

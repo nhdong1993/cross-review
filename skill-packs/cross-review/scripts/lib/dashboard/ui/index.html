@@ -203,7 +203,7 @@
       <div><label for="f-ts-grace">Kill grace</label></div><div><input type="number" id="f-ts-grace" min="0" step="1" inputmode="numeric"> seconds<div class="help">After a cancelled run is asked to stop, how long it gets before it is killed.</div></div>
       <div><label for="f-ts-slots">Parallel slots</label></div><div><input type="number" id="f-ts-slots" min="1" max="4" step="1" inputmode="numeric"><div class="help">One heavy or unknown run at a time; the other slots run measured-light tests from other repositories.</div></div>
     </div>
-    <p class="sub small">For every workspace on this computer, from the next run on; a lower Parallel slots also holds back runs already waiting. Saved in <span class="mono" id="ts-path"></span>; a <span class="mono">TEST_SLOT_*</span> value set for a run still wins, except Parallel slots. <span class="warn" id="ts-invalid"></span></p>
+    <p class="sub small">For every workspace on this computer, from the next run on. Parallel slots is also re-read by runs already waiting for a parallel seat; runs already on the serial path stay serial. Saved in <span class="mono" id="ts-path"></span>; a <span class="mono">TEST_SLOT_*</span> value set for a run still wins, except Parallel slots. <span class="warn" id="ts-invalid"></span></p>
   </div>
 
   <div class="actions">
