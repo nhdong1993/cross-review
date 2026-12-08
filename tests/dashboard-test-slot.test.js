@@ -875,6 +875,13 @@ test("observation: an observer whose pid or stamp is not a JSON integer is unusa
     assert.equal(observed({ doc: sample(over) }).out.observer, "absent", JSON.stringify(over));
   }
   assert.notEqual(observed({ doc: sample() }).out.observer, "absent", "the control is usable");
+  // an impossible pid is refused before any process lookup, so also on an idle queue (no ps at all)
+  for (const pid of [-1, 0, 100000]) {
+    const o = observed({ doc: sample({ pid }), records: false });
+    assert.deepEqual([o.out.observer, o.ps], ["absent", 0], `pid ${pid}`);
+  }
+  const idle = observed({ doc: sample(), records: false });
+  assert.notEqual(idle.out.observer, "absent", "an idle queue with a valid observer");
 });
 
 test("observation: figures are joined by pid and start time, never by pid alone", () => {

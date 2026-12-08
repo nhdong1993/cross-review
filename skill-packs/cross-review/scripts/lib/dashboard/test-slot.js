@@ -499,8 +499,9 @@ export function readObserver(paths, now, rows) {
   } catch {
     return { state: "unusable" };
   }
-  // pid and stamp as the observer writes them and the wrapper accepts them: JSON integers
-  if (!doc || doc.v !== 1 || !Number.isInteger(doc.at) || doc.at < 0 || !Number.isInteger(doc.pid) || typeof doc.pstart !== "string") return { state: "unusable" };
+  // pid and stamp as the observer writes them and the wrapper accepts them: JSON integers, a pid in 1..99999 (macOS)
+  if (!doc || doc.v !== 1 || !Number.isInteger(doc.at) || doc.at < 0 || !Number.isInteger(doc.pid) || doc.pid < 1 || doc.pid > 99999
+    || typeof doc.pstart !== "string") return { state: "unusable" };
   const age = now - doc.at;
   if (age < -AHEAD_S) return { state: "unusable" };
   if (rows) {
