@@ -444,7 +444,10 @@ export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, st
       seat: r.state === "running" && SEATS.has(r.seat) ? r.seat : null, cls: r.state === "running" && CLASSES.has(r.class) ? r.class : null };
     // only a waiter of this wrapper's protocol still waiting for a parallel seat has its class looked up: an older
     // wrapper's record, or one sent down the serial path (one slot, no arbiter, no observer), runs alone whatever it is
-    if (keys && typeof r.key === "string" && r.proto === 2 && r.mode === "parallel") keys.set(r.pid, r.key);
+    if (keys && typeof r.key === "string" && r.proto === 2 && r.mode === "parallel") {
+      // its (repo, label) family, as the wrapper names it: only with a repo id the wrapper accepts
+      keys.set(r.pid, { key: r.key, family: typeof r.repo_id === "string" && /^[0-9a-f]{16}$/.test(r.repo_id) && typeof r.label === "string" ? `${r.repo_id}/${r.label}` : null });
+    }
     if (r.state === "running") {
       const pids = stepCandidates(rows, r.pid, r.payload);
       if (pids.length) run.step = step(pids);
@@ -487,10 +490,15 @@ function readObserverFile(file) {
 }
 
 /** The wrapper's test for `classes`: version the number 1, and every entry light or heavy with a median that is
- *  absent, null or a JSON number >= 0. One bad entry voids the map, as it does for the wrapper. */
-const classesOk = c => !!c && typeof c === "object" && c.v === 1 && !!c.keys && typeof c.keys === "object" && !Array.isArray(c.keys)
-  && Object.values(c.keys).every(e => !!e && typeof e === "object" && !Array.isArray(e) && (e.class === "light" || e.class === "heavy")
-    && (e.seconds == null || (typeof e.seconds === "number" && e.seconds >= 0)));
+ *  absent, null or a JSON number >= 0; `families`, when present (null counts as absent), a map of such entries, all
+ *  light, each named "<repo_id>/<label>" with a label other than remote, and empty when `truncated` is true in Perl's
+ *  sense. One bad entry voids the map, as it does for the wrapper. */
+const isMap = m => !!m && typeof m === "object" && !Array.isArray(m);
+const perlTrue = v => v != null && v !== false && v !== 0 && v !== "" && v !== "0";
+const entryOk = e => isMap(e) && (e.class === "light" || e.class === "heavy") && (e.seconds == null || (typeof e.seconds === "number" && e.seconds >= 0));
+const familyOk = ([name, e]) => entryOk(e) && e.class === "light" && /^[0-9a-f]{16}\/[\s\S]+$/.test(name) && name.slice(17) !== "remote";
+const classesOk = c => isMap(c) && c.v === 1 && isMap(c.keys) && Object.values(c.keys).every(entryOk)
+  && (c.families == null || (isMap(c.families) && Object.entries(c.families).every(familyOk) && !(Object.keys(c.families).length && perlTrue(c.truncated))));
 
 export function readObserver(paths, now, rows) {
   let doc;
@@ -594,8 +602,11 @@ export function readTests({ paths = testSlotPaths(), processRows = psRows, step 
         r.usage = { at: d.at, tree: tree(e.tree), peak: { cpuPct: n0(p.cpu_pct), memMb: n0(p.mem_mb), samples: n0(p.samples), memLow: p.mem_low === true }, partial: e.partial === true };
       }
     } else {
-      // the class the wrapper would give it now: from the observer's published classes; a key not there is unknown
-      if (classes && keys.has(r.pid)) r.cls = Object.hasOwn(classes.keys, keys.get(r.pid)) ? classes.keys[keys.get(r.pid)].class : "unknown";
+      // the class the wrapper would give it now: from the observer's published classes, else its family's light; a
+      // key in neither is unknown
+      const k = keys.get(r.pid);
+      if (classes && k) r.cls = Object.hasOwn(classes.keys, k.key) ? classes.keys[k.key].class
+        : k.family !== null && isMap(classes.families) && Object.hasOwn(classes.families, k.family) ? "light" : "unknown";
       const w = mine(d.waiters, r);
       if (w && EST_STATES.has(w.est_state)) r.est = { state: w.est_state, mb: n0(w.est_mb), cores: n0(w.est_cores), seconds: n0(w.est_s), n: n0(w.est_n) };
     }

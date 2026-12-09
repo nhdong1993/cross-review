@@ -461,7 +461,7 @@ const testsPage = {
   row: testHistoryRow, empty: () => "",
 };
 
-const CLS_TIP = { light: "Measured light: may share the machine with another light run", heavy: "Heavy: runs with no other heavy or unknown run", unknown: "No light history for this command: treated as heavy" };
+const CLS_TIP = { light: "Light by its own or its family's (repository and label) measured history: may share the machine with a run from another repository", heavy: "Heavy: runs with no other heavy or unknown run", unknown: "No light history for this command or its family (repository and label): treated as heavy" };
 /** The run's class (light, heavy, unknown) and, while it runs in parallel, its seat; nothing for a value it does not know. */
 const runClass = r => `${Object.hasOwn(CLS_TIP, r.cls) ? ` <span class="cls cls-${r.cls}" title="${CLS_TIP[r.cls]}">${r.cls}</span>` : ""}${r.state === "running" && [1, 2, 3, 4].includes(r.seat) ? ` <span class="seat">seat ${r.seat}</span>` : ""}`;
 

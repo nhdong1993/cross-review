@@ -836,6 +836,35 @@ test("observation: a waiter's class comes from a fresh observer's classes; absen
   }
   r = run(sample({ classes: { v: 1, keys: { KLIGHT: { class: "light" } } } }), 1100);
   assert.equal(r(200).cls, null, "an expired sample gives no class");
+  // families (agent-rules decision 2026-12-09): a key the observer does not class takes its (repo, label) family's
+  // light, as the wrapper does; a classed key keeps its own class; a family map the wrapper would reject voids it all
+  const fam = (families, rec = {}) => {
+    const p = provider();
+    record(p, { pid: 200, pstart: S2, state: "waiting", queued_at: 50, key: "KHEAVY", proto: 2, mode: "parallel", repo_id: "0123456789abcdef", label: "make" });
+    record(p, { pid: 300, pstart: S3, state: "waiting", queued_at: 40, key: "KNEW", proto: 2, mode: "parallel", repo_id: "0123456789abcdef", label: "make", ...rec });
+    observerFile(p, sample({ classes: { v: 1, keys: { KHEAVY: { class: "heavy" } }, ...(families === undefined ? {} : { families }) } }));
+    const out = readTests({ paths: p, processRows: () => ROWS, step: () => null, now: 1003 });
+    return [200, 300].map(pid => out.runs.find(r => r.pid === pid).cls);
+  };
+  const LIGHT = { "0123456789abcdef/make": { class: "light", seconds: 4 } };
+  assert.deepEqual(fam(LIGHT), ["heavy", "light"], "an unclassed key of a light family is light; a heavy key stays heavy");
+  assert.deepEqual(fam(undefined), ["heavy", "unknown"], "no families (an older observer): unknown");
+  assert.deepEqual(fam(LIGHT, { label: "vitest" }), ["heavy", "unknown"], "another label: another family");
+  assert.deepEqual(fam(LIGHT, { repo_id: "0123456789ABCDEF" }), ["heavy", "unknown"], "a repo id the wrapper would refuse: no family");
+  for (const bad of [[], { "0123456789abcdef/make": { class: "heavy" } }, { "0123456789abcdef/make": { class: "light", seconds: "4" } },
+    { "0123456789abcdef/make": null }, { "0123456789abcdef/remote": { class: "light" } }, { "0123456789abcdef/": { class: "light" } },
+    { "x/make": { class: "light" } }]) {
+    assert.deepEqual(fam(bad), [null, null], JSON.stringify(bad));
+  }
+  // beside a truncated key map no family counts (a dropped heavy key would pass as its family); an empty map is fine
+  const trunc = families => {
+    const p = provider();
+    record(p, { pid: 300, pstart: S3, state: "waiting", queued_at: 40, key: "KNEW", proto: 2, mode: "parallel", repo_id: "0123456789abcdef", label: "make" });
+    observerFile(p, sample({ classes: { v: 1, keys: {}, truncated: true, families } }));
+    return readTests({ paths: p, processRows: () => ROWS, step: () => null, now: 1003 }).runs.find(r => r.pid === 300).cls;
+  };
+  assert.equal(trunc(LIGHT), null, "families beside a truncated key map void the map");
+  assert.equal(trunc({}), "unknown", "a truncated key map with no family is still usable");
   // the wrapper looks up no class without the arbiter (one slot, or outside Git / measuring off): no chip either
   // and none for a run that is not (or no longer) waiting for a parallel seat: an older wrapper's record, or one the
   // arbiter sent down the serial path, whatever the observer says later
