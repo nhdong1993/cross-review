@@ -1965,7 +1965,11 @@ function cmdBegin(argv) {
       // Antigravity gives its agents' shells ANTIGRAVITY_CONVERSATION_ID; its agents fall back to the CLI when it drops
       // their MCP tool (swarm agents have none, long conversations lose call_mcp_tool), so record its MCP client name too
       caller: process.env.CODEX_THREAD_ID ? { name: "codex-mcp-client", title: "Codex", ...(process.env.CODEX_VERSION ? { version: process.env.CODEX_VERSION } : {}) }
-        : process.env.ANTIGRAVITY_CONVERSATION_ID ? { name: "antigravity-client", title: "Antigravity" } : undefined,
+        : process.env.ANTIGRAVITY_CONVERSATION_ID ? { name: "antigravity-client", title: "Antigravity" }
+        // Devin Desktop's agent shells carry no marker that survives its shell integration, so use the bundle id macOS gives
+        // every process the app starts (Devin.app is Windsurf renamed and keeps its id; Windsurf shows as Devin too)
+        // shortcut: a CLI started in Devin's own terminal also shows as Devin, and the MCP name is a guess; fix once a real session shows both
+          : process.env.__CFBundleIdentifier === "com.exafunction.windsurf" ? { name: "devin", title: "Devin" } : undefined,
     });
   });
 }

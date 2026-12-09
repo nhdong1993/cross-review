@@ -593,7 +593,7 @@ const effortUsed = state => (Object.hasOwn(state, "effort_applied") ? state.effo
 const effortRecorded = state => Object.hasOwn(state, "effort_applied");
 
 // MCP clients that send no clientInfo title (seen in stored sessions): Antigravity's is {name: "antigravity-client", version}
-const CALLER_TITLES = { "antigravity-client": "Antigravity" };
+const CALLER_TITLES = { "antigravity-client": "Antigravity", devin: "Devin" };
 
 /** The session's caller as {name, title}; a known client without a title gets its name. */
 function callerOf(state) {

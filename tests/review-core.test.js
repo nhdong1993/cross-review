@@ -927,11 +927,12 @@ test("end records ended_at and outcome; a later reply clears them", async () => 
   await endSession(rev.session_dir);
 });
 
-test("CLI begin stores no caller outside Codex and Antigravity", () => {
+test("CLI begin stores no caller outside Codex, Antigravity and Devin", () => {
   setCodexOutput("### VERDICT\n- Status: APPROVE\n");
   const env = { ...process.env };
   delete env.CODEX_THREAD_ID;
   delete env.ANTIGRAVITY_CONVERSATION_ID;
+  delete env.__CFBundleIdentifier;
   const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
     input: inputFor("review-plan", "nc"), encoding: "utf8", env,
   }));
@@ -957,6 +958,18 @@ test("CLI begin from an Antigravity shell stores Antigravity as caller", () => {
     input: inputFor("review-plan", "ag"), encoding: "utf8", env,
   }));
   assert.deepEqual(readJson(path.join(begun.session_dir, "state.json")).caller, { name: "antigravity-client", title: "Antigravity" });
+  execFileSync(process.execPath, [RUNNER, "end", begun.session_dir], { encoding: "utf8" });
+});
+
+test("CLI begin from a Devin shell stores Devin as caller", () => {
+  setCodexOutput("### VERDICT\n- Status: APPROVE\n");
+  const env = { ...process.env, __CFBundleIdentifier: "com.exafunction.windsurf" };
+  delete env.CODEX_THREAD_ID;
+  delete env.ANTIGRAVITY_CONVERSATION_ID;
+  const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
+    input: inputFor("review-plan", "dv"), encoding: "utf8", env,
+  }));
+  assert.deepEqual(readJson(path.join(begun.session_dir, "state.json")).caller, { name: "devin", title: "Devin" });
   execFileSync(process.execPath, [RUNNER, "end", begun.session_dir], { encoding: "utf8" });
 });
 
