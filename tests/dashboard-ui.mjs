@@ -1539,7 +1539,7 @@ async function testSlotChecks(browser) {
     const ratio = `(() => {
       const lum = c => { const [r, g, b] = c.match(/[\\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
       const bg = e => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/rgba\\(.*, 0\\)$|transparent/.test(c)) return c; } return "rgb(255, 255, 255)"; };
-      return [...document.querySelectorAll("#test-runs .cls")].map(e => { const a = lum(getComputedStyle(e).color), b = lum(bg(e)); return [e.textContent, Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100]; });
+      return [...document.querySelectorAll("#test-runs .cls")].map(e => { const a = lum(getComputedStyle(e).color), b = lum(bg(e)); return [e.textContent, (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)]; });
     })()`;
     for (const [w, h] of [[1400, 900], [768, 1000], [390, 844]]) {
       const pg = await browser.newPage(w, h);
@@ -1558,11 +1558,28 @@ async function testSlotChecks(browser) {
       assert.ok(s.block <= s.w && s.right <= s.w && s.slots === s.jobs, `Parallel slots field at ${w}px: ${JSON.stringify(s)}`);
       await pg.evaluate(`document.getElementById("f-ts-slots").scrollIntoView({ block: "center" })`);
       await pg.screenshot(path.join(shots, `settings-slots-${w}.png`));
+      // light limits: defaults shown, same height as Workers, inside the page, labels and values readable on the
+      // light surface (the shared .help text of every Settings row is not part of this change)
+      const lt = await pg.evaluate(`(() => {
+        const lum = c => { const [r, g, b] = c.match(/[\\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const bg = e => { for (; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!/rgba\\(.*, 0\\)$|transparent/.test(c)) return c; } return "rgb(255, 255, 255)"; };
+        const cr = e => { const a = lum(getComputedStyle(e).color), b = lum(bg(e)); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+        const ids = ["f-ts-light-mb", "f-ts-light-cores"];
+        const els = ids.flatMap(id => [document.getElementById(id), document.querySelector("label[for=" + id + "]")]);
+        return { w: innerWidth, block: Math.max(...[...document.querySelectorAll("#testing-block, #testing-block *")].map(e => e.getBoundingClientRect().right)), values: ids.map(id => document.getElementById(id).value),
+          heights: ids.map(id => document.getElementById(id).getBoundingClientRect().height), jobs: document.getElementById("f-ts-jobs").getBoundingClientRect().height,
+          right: Math.max(...els.map(e => e.getBoundingClientRect().right)), contrast: els.map(cr) };
+      })()`);
+      assert.deepEqual(lt.values, ["1536", "3"], `light limits defaults at ${w}px`);
+      assert.ok(lt.heights.every(x => x === lt.jobs) && lt.right <= lt.w && lt.block <= lt.w, `light limit fields at ${w}px: ${JSON.stringify(lt)}`);
+      assert.ok(lt.contrast.every(x => x >= 4.5), `light limit labels and values contrast at ${w}px: ${JSON.stringify(lt.contrast)}`);
+      await pg.evaluate(`document.getElementById("f-ts-light-cores").scrollIntoView({ block: "center" })`);
+      await pg.screenshot(path.join(shots, `settings-light-limits-${w}.png`));
     }
     const page = await browser.newPage(1400, 900);
     await page.goto(`${d3.url}#/settings`);
     await page.waitFor(`document.getElementById("f-ts-slots").value === "1"`);
-    assert.match(await page.evaluate(`document.querySelector("#testing-block p.sub").textContent`), /still wins, except Parallel slots\./);
+    assert.match(await page.evaluate(`document.querySelector("#testing-block p.sub").textContent`), /still wins, except Parallel slots and the light limits\./);
     const set = (id, v) => page.evaluate(`(() => { const i = document.getElementById(${JSON.stringify(id)}); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await set("f-ts-slots", "3");
     await page.waitFor(SAVED);
@@ -1570,6 +1587,20 @@ async function testSlotChecks(browser) {
     await set("f-ts-slots", "5");
     await page.waitFor(`/Not saved: Parallel slots must be a whole number from 1 to 4/.test(document.getElementById("save-state").textContent)`);
     assert.equal(fs.readFileSync(q.conf, "utf8"), "TEST_SLOT_SLOTS=3\n");
+    await set("f-ts-slots", "3"); // that field saves again, so the next refusal is the only one shown
+    await page.waitFor(SAVED);
+    await set("f-ts-light-mb", "2048");
+    await page.waitFor(SAVED);
+    await set("f-ts-light-cores", "4");
+    await page.waitFor(SAVED);
+    assert.equal(fs.readFileSync(q.conf, "utf8"), "TEST_SLOT_SLOTS=3\nTEST_SLOT_LIGHT_MB=2048\nTEST_SLOT_LIGHT_CORES=4\n");
+    await set("f-ts-light-mb", "512");
+    await page.waitFor(`/Not saved: Light memory must be a whole number of MB from 513/.test(document.getElementById("save-state").textContent)`);
+    await set("f-ts-light-mb", "2048");
+    await page.waitFor(SAVED);
+    await set("f-ts-light-cores", "2");
+    await page.waitFor(`/Not saved: Light cores must be a whole number from 3/.test(document.getElementById("save-state").textContent)`);
+    assert.equal(fs.readFileSync(q.conf, "utf8"), "TEST_SLOT_SLOTS=3\nTEST_SLOT_LIGHT_MB=2048\nTEST_SLOT_LIGHT_CORES=4\n");
   } finally {
     await d3.close();
   }

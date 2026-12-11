@@ -114,6 +114,39 @@ test("Parallel slots: 1 to 4 only, like the wrapper; default 1; a save outside t
   assert.equal(readTestSlotConf(p).values.TEST_SLOT_SLOTS, 3);
 });
 
+// Light limits: the observer's keys (agent-rules bin/test-slot-usage read_limits, bin/test-slot read_conf)
+const LIGHT = [
+  ["TEST_SLOT_LIGHT_MB", [["513", 513], ["512", null], ["0", null], ["0002048", 2048], ["000999999999999999", 999999999999999], ["1234567890123456", null], ["2048SENTINEL", null], [" 2048", null], ["", null]]],
+  ["TEST_SLOT_LIGHT_CORES", [["3", 3], ["2", null], ["04", 4], ["4x", null], ["", null]]],
+];
+
+test("light limits: MB from 513 and cores from 3, like the wrapper and the observer; defaults 1536 and 3", async () => {
+  for (const [key, cases] of LIGHT) {
+    for (const [raw, want] of cases) {
+      const { saved, invalid } = parseTestSlotConf(`${key}=${raw}\n`);
+      assert.equal(saved[key] ?? null, want, `${key}=${JSON.stringify(raw)}`);
+      assert.equal(invalid, want === null, `${key}=${JSON.stringify(raw)}`);
+    }
+  }
+  assert.equal(TEST_SLOT_DEFAULTS.TEST_SLOT_LIGHT_MB, 1536);
+  assert.equal(TEST_SLOT_DEFAULTS.TEST_SLOT_LIGHT_CORES, 3);
+  // byte fixtures the observer reads the same way: a Latin-1 comment changes nothing, a CR inside a value is invalid
+  // and leaves its sibling alone
+  assert.deepEqual(parseTestSlotConf("# caf\xe9\nTEST_SLOT_LIGHT_MB=2048\n"), { saved: { TEST_SLOT_LIGHT_MB: 2048 }, invalid: false });
+  assert.deepEqual(parseTestSlotConf("TEST_SLOT_LIGHT_MB=2048\r6\nTEST_SLOT_LIGHT_CORES=4\n"), { saved: { TEST_SLOT_LIGHT_CORES: 4 }, invalid: true });
+  const p = provider();
+  for (const bad of [512, "2a", -1]) {
+    await assert.rejects(saveTestSlotKey("TEST_SLOT_LIGHT_MB", bad, p), e => e.status === 400 && e.message === "Light memory must be a whole number of MB from 513");
+  }
+  for (const bad of [2, "x"]) {
+    await assert.rejects(saveTestSlotKey("TEST_SLOT_LIGHT_CORES", bad, p), e => e.status === 400 && e.message === "Light cores must be a whole number from 3");
+  }
+  fs.writeFileSync(p.conf, "TEST_SLOT_JOBS=3\n");
+  assert.equal((await saveTestSlotKey("TEST_SLOT_LIGHT_MB", "2048", p)).values.TEST_SLOT_LIGHT_MB, 2048);
+  assert.equal((await saveTestSlotKey("TEST_SLOT_LIGHT_CORES", 4, p)).values.TEST_SLOT_LIGHT_CORES, 4);
+  assert.equal(fs.readFileSync(p.conf, "utf8"), "TEST_SLOT_JOBS=3\nTEST_SLOT_LIGHT_MB=2048\nTEST_SLOT_LIGHT_CORES=4\n");
+});
+
 /** Runs `body` (module code with `m`, the test-slot module, and `p`, the paths) in a child the parent kills after
  *  5 s, so a reader that blocks fails the test instead of hanging the suite; returns what the child printed as JSON. */
 function inChild(p, body) {

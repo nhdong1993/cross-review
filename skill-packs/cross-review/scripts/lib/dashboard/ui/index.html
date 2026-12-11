@@ -202,8 +202,10 @@
       <div><label for="f-ts-wait">Wait for the slot</label></div><div><input type="number" id="f-ts-wait" min="0" step="1" inputmode="numeric"> seconds<div class="help">How long a run queues before it gives up without running. 0 gives up at once.</div></div>
       <div><label for="f-ts-grace">Kill grace</label></div><div><input type="number" id="f-ts-grace" min="0" step="1" inputmode="numeric"> seconds<div class="help">After a cancelled run is asked to stop, how long it gets before it is killed.</div></div>
       <div><label for="f-ts-slots">Parallel slots</label></div><div><input type="number" id="f-ts-slots" min="1" max="4" step="1" inputmode="numeric"><div class="help">One heavy or unknown run at a time; the other slots run measured-light tests from other repositories.</div></div>
+      <div><label for="f-ts-light-mb">Light below (memory)</label></div><div><input type="number" id="f-ts-light-mb" min="513" step="1" inputmode="numeric"> MB<div class="help">A measured command is light only when its estimated budget (1.5 × its peak, at least 512 MB) is below this and below the CPU limit; equal is heavy.</div></div>
+      <div><label for="f-ts-light-cores">Light below (CPU)</label></div><div><input type="number" id="f-ts-light-cores" min="3" step="1" inputmode="numeric"> cores<div class="help">The same rule for CPU (1.5 × its peak, at least 2 cores). The observer applies both within seconds of a save.</div></div>
     </div>
-    <p class="sub small">For every workspace on this computer, from the next run on. Parallel slots is also re-read by runs already waiting for a parallel seat; runs already on the serial path stay serial. Saved in <span class="mono" id="ts-path"></span>; a <span class="mono">TEST_SLOT_*</span> value set for a run still wins, except Parallel slots. <span class="warn" id="ts-invalid"></span></p>
+    <p class="sub small">For every workspace on this computer, from the next run on. Parallel slots is also re-read by runs already waiting for a parallel seat; runs already on the serial path stay serial. Saved in <span class="mono" id="ts-path"></span>; a <span class="mono">TEST_SLOT_*</span> value set for a run still wins, except Parallel slots and the light limits. <span class="warn" id="ts-invalid"></span></p>
   </div>
 
   <div class="actions">

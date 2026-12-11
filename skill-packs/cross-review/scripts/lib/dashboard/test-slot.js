@@ -15,8 +15,9 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-export const TEST_SLOT_KEYS = ["TEST_SLOT_JOBS", "TEST_SLOT_WAIT", "TEST_SLOT_KILL_GRACE", "TEST_SLOT_SLOTS"];
-export const TEST_SLOT_DEFAULTS = { TEST_SLOT_JOBS: 2, TEST_SLOT_WAIT: 100, TEST_SLOT_KILL_GRACE: 10, TEST_SLOT_SLOTS: 1 };
+export const TEST_SLOT_KEYS = ["TEST_SLOT_JOBS", "TEST_SLOT_WAIT", "TEST_SLOT_KILL_GRACE", "TEST_SLOT_SLOTS", "TEST_SLOT_LIGHT_MB", "TEST_SLOT_LIGHT_CORES"];
+// The light limits are the observer's (agent-rules bin/test-slot-usage read_limits); the wrapper only checks them
+export const TEST_SLOT_DEFAULTS = { TEST_SLOT_JOBS: 2, TEST_SLOT_WAIT: 100, TEST_SLOT_KILL_GRACE: 10, TEST_SLOT_SLOTS: 1, TEST_SLOT_LIGHT_MB: 1536, TEST_SLOT_LIGHT_CORES: 3 };
 
 /** Where test-slot lives: CROSS_REVIEW_AGENTS_DIR, else ~/.agents. Queue, records and config share that root. */
 export function testSlotPaths(env = process.env) {
@@ -39,7 +40,8 @@ export function testSlotState(p = testSlotPaths()) {
 // ---- saved defaults: the same contract as bin/test-slot (and its selftest's fixture table) ----
 
 /** A saved value as test-slot reads it: digits only, leading zeros dropped, at most 15 digits, jobs >= 1,
- *  wait <= 4294967295, slots 1 to 4. Returns the number, or null when test-slot would ignore it. */
+ *  wait <= 4294967295, slots 1 to 4, light MB >= 513, light cores >= 3 (below the observer's budget floors of 512 MB
+ *  and 2 cores nothing could be light). Returns the number, or null when test-slot would ignore it. */
 export function savedValue(key, raw) {
   // a digit string (as in the file) or a whole number (as JSON sends it); never an array, object, boolean or null
   if (typeof raw === "number" && !(Number.isSafeInteger(raw) && raw >= 0)) return null;
@@ -52,6 +54,8 @@ export function savedValue(key, raw) {
   if (key === "TEST_SLOT_JOBS" && n < 1) return null;
   if (key === "TEST_SLOT_WAIT" && n > 4294967295) return null;
   if (key === "TEST_SLOT_SLOTS" && (n < 1 || n > 4)) return null;
+  if (key === "TEST_SLOT_LIGHT_MB" && n < 513) return null;
+  if (key === "TEST_SLOT_LIGHT_CORES" && n < 3) return null;
   return n;
 }
 
@@ -63,7 +67,7 @@ export function parseTestSlotConf(text) {
     line = line.replace(/\r$/, "");
     if (line === "" || line.startsWith("#")) continue;
     // the key is recognised whatever its value holds (a stray CR or U+2028 too), as test-slot does; the value is checked below
-    const m = /^(TEST_SLOT_JOBS|TEST_SLOT_WAIT|TEST_SLOT_KILL_GRACE|TEST_SLOT_SLOTS)=([\s\S]*)$/.exec(line);
+    const m = /^(TEST_SLOT_JOBS|TEST_SLOT_WAIT|TEST_SLOT_KILL_GRACE|TEST_SLOT_SLOTS|TEST_SLOT_LIGHT_MB|TEST_SLOT_LIGHT_CORES)=([\s\S]*)$/.exec(line);
     if (m) raw[m[1]] = m[2];
     else invalid = true;
   }
@@ -95,7 +99,7 @@ function readConf(file) {
   }
 }
 
-/** The Testing settings: what a run without TEST_SLOT_* in its environment would use (Parallel slots: always). */
+/** The Testing settings: what a run without TEST_SLOT_* in its environment would use (Parallel slots and the light limits: always). */
 export function readTestSlotConf(p = testSlotPaths()) {
   const state = testSlotState(p);
   if (state === "no") return { available: false };
@@ -209,7 +213,7 @@ function writeNew(file, text) {
 export async function saveTestSlotKey(key, value, p = testSlotPaths()) {
   if (!TEST_SLOT_KEYS.includes(key)) throw new TestSlotError(400, `key must be one of ${TEST_SLOT_KEYS.join(", ")}`);
   const n = savedValue(key, value);
-  if (n === null) throw new TestSlotError(400, key === "TEST_SLOT_JOBS" ? "Workers must be a whole number from 1" : key === "TEST_SLOT_WAIT" ? "Wait must be a whole number of seconds up to 4294967295" : key === "TEST_SLOT_SLOTS" ? "Parallel slots must be a whole number from 1 to 4" : "Kill grace must be a whole number of seconds");
+  if (n === null) throw new TestSlotError(400, key === "TEST_SLOT_JOBS" ? "Workers must be a whole number from 1" : key === "TEST_SLOT_WAIT" ? "Wait must be a whole number of seconds up to 4294967295" : key === "TEST_SLOT_SLOTS" ? "Parallel slots must be a whole number from 1 to 4" : key === "TEST_SLOT_LIGHT_MB" ? "Light memory must be a whole number of MB from 513" : key === "TEST_SLOT_LIGHT_CORES" ? "Light cores must be a whole number from 3" : "Kill grace must be a whole number of seconds");
   const state = testSlotState(p);
   if (state !== "yes") throw new TestSlotError(409, state === "no" ? "test-slot is not set up on this machine" : `cannot read ${p.dir}`);
   // The lock is published complete (owner pid and start time) by linking a finished private file, as token.js does
