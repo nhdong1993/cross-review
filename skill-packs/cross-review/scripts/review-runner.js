@@ -65,6 +65,16 @@ function resolveSystemPromptFile(skillName, skillsDir) {
   return "";
 }
 
+/**
+ * The reviewer process's environment. A reviewer's launchEnv (claude-cli: the Keychain token) may
+ * throw; start and resume call this after reading the prompt and before touching the session, so a
+ * failure leaves the session as it was and the caller's prompt pipe drained (no EPIPE).
+ */
+function reviewerEnv(reviewer) {
+  // begin refuses to run inside a reviewer, so a reviewer cannot open reviews of its own
+  return { ...(reviewer.launchEnv ? reviewer.launchEnv(process.env) : process.env), CROSS_REVIEW_REVIEWER: reviewer.name };
+}
+
 function launchReviewer(
   reviewer,
   stateDir,
@@ -73,7 +83,7 @@ function launchReviewer(
   effort,
   model,
   sandbox,
-  { systemPromptFile = "", skillName = "" } = {},
+  { systemPromptFile = "", skillName = "", env } = {},
 ) {
   const promptFile = path.join(stateDir, "prompt.txt");
   const jsonlFile = path.join(stateDir, "output.jsonl");
@@ -106,8 +116,7 @@ function launchReviewer(
     stdio: [fin, fout, ferr],
     detached: true,
     cwd,
-    // begin refuses to run inside a reviewer, so a reviewer cannot open reviews of its own
-    env: { ...process.env, CROSS_REVIEW_REVIEWER: reviewer.name },
+    env,
   };
 
   if (IS_WIN) {
@@ -394,20 +403,55 @@ function writeRounds(stateDir, rounds) {
 // Stdin reading
 // ============================================================
 
-function readStdinSync() {
+// lib/review-core.js says how many bytes it sends on stdin, so a late or short delivery is an
+// error, never an empty stdin (which would fall back to the previous prompt.txt). Taken out of
+// the environment at once, so it never reaches a reviewer.
+const EXPECTED_STDIN_BYTES = /^\d+$/.test(process.env.CROSS_REVIEW_STDIN_BYTES || "") ? Number(process.env.CROSS_REVIEW_STDIN_BYTES) : null;
+delete process.env.CROSS_REVIEW_STDIN_BYTES;
+
+const stdinError = why => Object.assign(new Error(`Cannot read the prompt from stdin (${why})`), { code: "STDIN_READ_FAILED" });
+
+/**
+ * All of stdin. Called by hand (no expected size), no stdin (closed, or a non-blocking one with
+ * nothing in it) reads as "". A read that fails after part of the input arrived, or a delivery
+ * shorter than the expected size, throws (code STDIN_READ_FAILED): part of a prompt must never
+ * pass for all of it.
+ */
+function readStdinSync(expected = EXPECTED_STDIN_BYTES) {
   const chunks = [];
+  let total = 0;
   const buf = Buffer.alloc(65536);
-  let bytesRead;
-  try {
-    while (true) {
+  while (true) {
+    let bytesRead;
+    try {
       bytesRead = fs.readSync(0, buf, 0, buf.length, null);
-      if (bytesRead === 0) break;
-      chunks.push(Buffer.from(buf.slice(0, bytesRead)));
+    } catch (e) {
+      if (e.code === "EOF") break; // Windows reports the end of a pipe as EOF
+      if (e.code === "EBADF" && !chunks.length) break; // no stdin at all
+
+      if (e.code === "EAGAIN") {
+        if (!chunks.length && expected === null) break; // non-blocking and empty: no input, as before
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); // more is on its way
+        continue;
+      }
+      throw stdinError(e.code || e.message);
     }
-  } catch {
-    // EOF or pipe closed
+    if (bytesRead === 0) break;
+    chunks.push(Buffer.from(buf.slice(0, bytesRead)));
+    total += bytesRead;
   }
+  if (expected !== null && total !== expected) throw stdinError(`got ${total} of ${expected} bytes`);
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** readStdinSync for the commands: a failed read is a JSON error (STDIN_READ_FAILED) before anything is written. */
+function readStdinChecked() {
+  try {
+    return { text: readStdinSync() };
+  } catch (e) {
+    jsonError(e.message, e.code || "STDIN_READ_FAILED");
+    return null;
+  }
 }
 
 // ============================================================
@@ -816,7 +860,9 @@ function cmdRender(argv) {
 
   // Read placeholders from stdin JSON
   let placeholders = {};
-  const stdinContent = readStdinSync().trim();
+  const stdin = readStdinChecked();
+  if (!stdin) return EXIT_ERROR;
+  const stdinContent = stdin.text.trim();
   if (stdinContent) {
     try {
       placeholders = JSON.parse(stdinContent);
@@ -1088,7 +1134,16 @@ function cmdStart(argv) {
   let prompt;
 
   // v13: prefer stdin (piped from render), fallback to pre-written prompt.txt
-  const stdinContent = readStdinSync();
+  const stdin = readStdinChecked();
+  if (!stdin) return EXIT_ERROR;
+  const stdinContent = stdin.text;
+  let env;
+  try {
+    env = reviewerEnv(reviewer);
+  } catch (e) {
+    jsonError(e.message, "LAUNCH_FAILED");
+    return EXIT_ERROR;
+  }
   if (stdinContent.trim()) {
     prompt = stdinContent;
     fs.writeFileSync(promptFile, prompt, "utf8");
@@ -1120,7 +1175,7 @@ function cmdStart(argv) {
     const systemPromptFile = resolveSystemPromptFile(skillName, state.skills_dir);
     const { pid: reviewerPid, pgid, appliedEffort } = launchReviewer(
       reviewer, resolvedSessionDir, resolvedWorkingDir, "", effort, values.model, sandbox,
-      { systemPromptFile, skillName },
+      { systemPromptFile, skillName, env },
     );
     reviewerPgid = pgid;
 
@@ -1277,7 +1332,31 @@ function cmdResume(argv) {
   // Read prompt from stdin
   const promptFile = path.join(resolvedSessionDir, "prompt.txt");
   let prompt;
-  const stdinContent = readStdinSync();
+  const stdin = readStdinChecked();
+  if (!stdin) return EXIT_ERROR;
+  const stdinContent = stdin.text;
+  let env;
+  try {
+    env = reviewerEnv(reviewer);
+  } catch (e) {
+    jsonError(e.message, "LAUNCH_FAILED");
+    return EXIT_ERROR;
+  }
+  // A credential lookup can take seconds: a reply or an end that landed meanwhile wins, so this
+  // one neither launches a second worker on the same round nor reopens an ended session
+  if (reviewer.launchEnv) {
+    let now;
+    try {
+      now = { state: readState(resolvedSessionDir), rounds: readRounds(resolvedSessionDir) };
+    } catch (e) {
+      jsonError(`Cannot read state.json: ${e.message}`, "IO_ERROR");
+      return EXIT_ERROR;
+    }
+    if (now.state.round !== prevState.round || now.state.ended_at !== prevState.ended_at || now.rounds.length !== rounds.length) {
+      jsonError("The session changed while the credentials were read (another reply or an end): wait, then reply again", "SESSION_CHANGED");
+      return EXIT_ERROR;
+    }
+  }
   if (stdinContent.trim()) {
     prompt = stdinContent;
     fs.writeFileSync(promptFile, prompt, "utf8");
@@ -1357,7 +1436,7 @@ function cmdResume(argv) {
     const { pid: reviewerPid, pgid, appliedEffort } = launchReviewer(
       reviewer, resolvedSessionDir, resolvedWorkingDir, threadId, effort, values.model,
       prevState.sandbox || reviewer.defaultSandbox,
-      { systemPromptFile, skillName },
+      { systemPromptFile, skillName, env },
     );
     reviewerPgid = pgid;
 
@@ -1744,7 +1823,9 @@ function cmdFinalize(argv) {
 
   // Read override from stdin
   let overrides = {};
-  const stdinContent = readStdinSync().trim();
+  const stdin = readStdinChecked();
+  if (!stdin) return EXIT_ERROR;
+  const stdinContent = stdin.text.trim();
   if (stdinContent) {
     try {
       overrides = JSON.parse(stdinContent);

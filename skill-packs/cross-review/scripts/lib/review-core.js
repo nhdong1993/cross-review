@@ -112,11 +112,21 @@ function runRunner(args, input = "") {
   return new Promise((resolve) => {
     const child = execFile(process.execPath, [RUNNER, ...args], {
       encoding: "utf8",
-      env: process.env,
+      // the runner checks it got all of it (a late or short stdin is STDIN_READ_FAILED, not "no input")
+      env: input ? { ...process.env, CROSS_REVIEW_STDIN_BYTES: String(Buffer.byteLength(input)) } : process.env,
       maxBuffer: 64 * 1024 * 1024,
     }, (error, stdout, stderr) => {
+      // a runner that succeeded without taking all of its input worked on part of it: a failure
+      if (!error && inputError) {
+        resolve({ code: 1, stdout: "", stderr: `the runner did not read all of its input (${inputError.code || inputError.message})` });
+        return;
+      }
       resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout, stderr });
     });
+    // The runner may answer and exit before reading a large input (a missing CLI, a failed
+    // credential lookup): then its own JSON error is the result, not this pipe's EPIPE
+    let inputError = null;
+    child.stdin.on("error", e => { inputError = e; });
     child.stdin.end(input);
   });
 }

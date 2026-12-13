@@ -1,6 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +22,7 @@ import {
 import { followInDashboard } from "../skill-packs/cross-review/scripts/lib/dashboard/follow.js";
 import { writeFakeCodex } from "./helpers/fake-codex.js";
 import { writeFakeClaude } from "./helpers/fake-claude.js";
+import { SECRET_MARKER, writeFakeSecurity } from "./helpers/fake-security.js";
 import { writeFakeAgy } from "./helpers/fake-agy.js";
 import { writeFakeGrok } from "./helpers/fake-grok.js";
 import * as codex from "../skill-packs/cross-review/scripts/lib/reviewers/codex.js";
@@ -49,6 +51,7 @@ before(() => {
   writeFakeClaude(bin);
   writeFakeAgy(bin);
   writeFakeGrok(bin);
+  writeFakeSecurity(bin);
   workDir = path.join(tmp, "work");
   fs.mkdirSync(workDir);
   logPath = path.join(tmp, "codex-log.jsonl");
@@ -62,6 +65,8 @@ before(() => {
   process.env.FAKE_AGY_OUTPUT = path.join(tmp, "agy-output.md");
   process.env.FAKE_GROK_LOG = path.join(tmp, "grok-log.jsonl");
   process.env.FAKE_GROK_OUTPUT = path.join(tmp, "grok-output.md");
+  process.env.FAKE_SECURITY_LOG = path.join(tmp, "security-log.jsonl");
+  process.env.FAKE_SECURITY_TOKEN_FILE = path.join(tmp, "keychain-token");
 });
 
 after(() => {
@@ -1615,4 +1620,321 @@ test("begin reads the chosen reviewer's settings from reviewers.<name>", async (
   } finally {
     fs.rmSync(globalConfig(), { force: true });
   }
+});
+
+// ---------- Claude CLI (claude-cli): the Keychain token ----------
+
+// The runner reads process.platform itself, and the fake `security` cannot run as a .cmd shim
+// without a shell: these run the real runner on macOS only (launchEnv's own tests cover the rest).
+const DARWIN = process.platform === "darwin";
+const sha = s => createHash("sha256").update(s).digest("hex");
+const securityCalls = () => {
+  const f = process.env.FAKE_SECURITY_LOG;
+  return fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) : [];
+};
+const AUTH_SEEDS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_SIMPLE",
+  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE"];
+
+/** Runs fn with extra variables in process.env (the runner and the reviewer inherit them), then restores it. */
+async function withSavedEnv(vars, fn) {
+  const saved = Object.fromEntries(Object.keys(vars).map(k => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+}
+
+/** Every file of a session, path → content, for "nothing changed" checks. */
+function snapshot(dir) {
+  const out = {};
+  for (const e of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (e.isFile()) { const f = path.join(e.parentPath ?? e.path, e.name); out[path.relative(dir, f)] = fs.readFileSync(f, "utf8"); }
+  }
+  return out;
+}
+
+test("claude-cli round trip: each turn gets the current Keychain token and none of the other auth variables", { skip: !DARWIN }, async () => {
+  fs.rmSync(process.env.FAKE_CLAUDE_LOG, { force: true });
+  fs.rmSync(process.env.FAKE_SECURITY_LOG, { force: true });
+  const tokenFile = process.env.FAKE_SECURITY_TOKEN_FILE;
+  fs.writeFileSync(tokenFile, "token-A");
+  // two controls with the providers' prefix that are not auth switches: both must survive
+  const seeds = { ...Object.fromEntries(AUTH_SEEDS.map(k => [k, "seed"])), CLAUDE_CODE_USE_POWERSHELL_TOOL: "1", CLAUDE_CODE_USE_UNRELATED_CONTROL: "1", CLAUDE_CODE_OAUTH_TOKEN: "inherited" };
+  await withSavedEnv(seeds, async () => {
+    const parentBefore = { ...process.env };
+    fs.writeFileSync(process.env.FAKE_CLAUDE_OUTPUT, "### ISSUE-1: Something\n- Category: correctness\n- Severity: high\n- Problem: p\n\n### VERDICT\n- Status: REVISE\n");
+    const begun = await beginSession({ skill: "review-impl", mode: "working-tree", inputText: inputFor("review-impl", "k1"), workingDir: workDir, reviewer: "claude-cli" });
+    const w1 = await waitSession(begun.session_dir, { maxWaitSeconds: 30 });
+    assert.equal(w1.next, "respond");
+    assert.deepEqual([stateOf(begun.session_dir).reviewer, stateOf(begun.session_dir).sandbox], ["claude-cli", "danger-full-access"]);
+
+    fs.writeFileSync(tokenFile, "token-B");
+    fs.writeFileSync(process.env.FAKE_CLAUDE_OUTPUT, "### VERDICT\n- Status: APPROVE\n- Reason: ok\n");
+    await replySession(begun.session_dir, { inputText: inputFor("review-impl", "k2") });
+    assert.equal((await waitSession(begun.session_dir, { maxWaitSeconds: 30 })).next, "done");
+    await endSession(begun.session_dir);
+    assert.deepEqual({ ...process.env }, parentBefore, "the parent environment is not changed");
+  });
+  const calls = claudeCalls();
+  assert.deepEqual(calls.map(c => c.oauth), [sha("token-A"), sha("token-B")]);
+  assert.ok(calls.every(c => c.authEnv.length === 0 && c.power === "1" && c.unrelated === "1" && c.reviewerEnv === "claude-cli" && c.args.includes("--dangerously-skip-permissions")));
+  assert.equal(argAfter(calls[1].args, "--resume"), "session-fake-1");
+  assert.equal(securityCalls().length, 2);
+});
+
+test("claude-cli: a Keychain failure is LAUNCH_FAILED on begin and on reply, even with a 1 MiB prompt, and leaves the session as it was", { skip: !DARWIN }, async () => {
+  fs.rmSync(process.env.FAKE_CLAUDE_LOG, { force: true });
+  const tokenFile = process.env.FAKE_SECURITY_TOKEN_FILE;
+  const big = tag => inputFor("review-plan", tag) + `\n## SESSION_CONTEXT\n${"x".repeat(1024 * 1024)}\n`;
+  const noSecret = text => assert.ok(!String(text).includes(SECRET_MARKER), "the helper's output never leaks");
+
+  fs.rmSync(tokenFile, { force: true });
+  let err;
+  await beginSession({ skill: "review-plan", inputText: big("b"), workingDir: workDir, reviewer: "claude-cli" }).catch(e => { err = e; });
+  assert.equal(err && err.code, "LAUNCH_FAILED");
+  assert.match(err.message, /Keychain item "claude-oauth-token".*\(security exit 44\)/);
+  noSecret(err.message);
+  assert.equal(claudeCalls().length, 0, "claude never ran");
+
+  fs.writeFileSync(tokenFile, "token-A");
+  fs.writeFileSync(process.env.FAKE_CLAUDE_OUTPUT, "### ISSUE-1: Something\n- Category: correctness\n- Severity: high\n- Problem: p\n\n### VERDICT\n- Status: REVISE\n");
+  const begun = await beginSession({ skill: "review-plan", inputText: inputFor("review-plan", "r1"), workingDir: workDir, reviewer: "claude-cli" });
+  const w1 = await waitSession(begun.session_dir, { maxWaitSeconds: 30 });
+  assert.equal(w1.next, "respond");
+  const before = snapshot(begun.session_dir);
+  const st = stateOf(begun.session_dir);
+
+  fs.rmSync(tokenFile, { force: true });
+  err = undefined;
+  await replySession(begun.session_dir, { inputText: big("r2") }).catch(e => { err = e; });
+  assert.equal(err && err.code, "LAUNCH_FAILED");
+  noSecret(err.message);
+  // every file, prompt.txt included, and no new one
+  assert.deepEqual(snapshot(begun.session_dir), before);
+  assert.equal(claudeCalls().length, 1);
+
+  fs.writeFileSync(tokenFile, "token-B");
+  fs.writeFileSync(process.env.FAKE_CLAUDE_OUTPUT, "### VERDICT\n- Status: APPROVE\n- Reason: ok\n");
+  await replySession(begun.session_dir, { inputText: inputFor("review-plan", "r2") });
+  assert.equal((await waitSession(begun.session_dir, { maxWaitSeconds: 30 })).next, "done");
+  assert.equal(stateOf(begun.session_dir).round, st.round + 1);
+  assert.equal(claudeCalls()[1].oauth, sha("token-B"));
+  await endSession(begun.session_dir);
+});
+
+test("the claude reviewer reads no Keychain and passes its caller's auth environment through", async () => {
+  fs.writeFileSync(process.env.FAKE_CLAUDE_OUTPUT, "### VERDICT\n- Status: APPROVE\n- Reason: ok\n");
+  for (const [vars, oauth] of [[{}, null], [{ CLAUDE_CODE_OAUTH_TOKEN: "terminal-token" }, sha("terminal-token")]]) {
+    fs.rmSync(process.env.FAKE_CLAUDE_LOG, { force: true });
+    fs.rmSync(process.env.FAKE_SECURITY_LOG, { force: true });
+    const saved = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    try {
+      await withSavedEnv(vars, async () => {
+        const begun = await beginSession({ skill: "review-plan", inputText: inputFor("review-plan", "cl"), workingDir: workDir, reviewer: "claude" });
+        await waitSession(begun.session_dir, { maxWaitSeconds: 30 });
+        await endSession(begun.session_dir);
+      });
+    } finally {
+      if (saved !== undefined) process.env.CLAUDE_CODE_OAUTH_TOKEN = saved;
+    }
+    assert.equal(claudeCalls()[0].oauth, oauth);
+    assert.equal(securityCalls().length, 0);
+  }
+});
+
+/** A claude-cli session at round 1, done and waiting for a reply. */
+async function claudeCliRoundOne(tag) {
+  fs.writeFileSync(process.env.FAKE_SECURITY_TOKEN_FILE, "token-A");
+  fs.writeFileSync(process.env.FAKE_CLAUDE_OUTPUT, "### ISSUE-1: Something\n- Category: correctness\n- Severity: high\n- Problem: p\n\n### VERDICT\n- Status: REVISE\n");
+  const begun = await beginSession({ skill: "review-plan", inputText: inputFor("review-plan", tag), workingDir: workDir, reviewer: "claude-cli" });
+  assert.equal((await waitSession(begun.session_dir, { maxWaitSeconds: 30 })).next, "respond");
+  return begun.session_dir;
+}
+
+/** Holds the next Keychain read until release() is called. */
+function holdKeychain() {
+  const dir = fs.mkdtempSync(path.join(tmp, "hold-"));
+  process.env.FAKE_SECURITY_HOLD_DIR = dir;
+  return {
+    held: () => until(() => fs.existsSync(path.join(dir, "held")), 10000, "the held Keychain read"),
+    release: () => { fs.mkdirSync(path.join(dir, "go")); delete process.env.FAKE_SECURITY_HOLD_DIR; },
+  };
+}
+
+test("claude-cli: an end that lands during the Keychain read wins; the reply launches nothing", { skip: !DARWIN }, async () => {
+  fs.rmSync(process.env.FAKE_CLAUDE_LOG, { force: true });
+  const dir = await claudeCliRoundOne("e1");
+  const hold = holdKeychain();
+  const reply = replySession(dir, { inputText: inputFor("review-plan", "e2") }).then(() => null, e => e);
+  await hold.held();
+  assert.equal((await endSession(dir)).status, "ended");
+  hold.release();
+  const err = await reply;
+  assert.equal(err && err.code, "SESSION_CHANGED");
+  assert.equal(claudeCalls().length, 1, "no worker after the end");
+  assert.equal(stateOf(dir).round, 1);
+  assert.equal(typeof stateOf(dir).ended_at, "number");
+});
+
+test("claude-cli: of two replies racing on one round, only one launches", { skip: !DARWIN }, async () => {
+  fs.rmSync(process.env.FAKE_CLAUDE_LOG, { force: true });
+  const dir = await claudeCliRoundOne("d1");
+  const hold = holdKeychain();
+  const first = replySession(dir, { inputText: inputFor("review-plan", "A") }).then(() => null, e => e);
+  await hold.held();
+  delete process.env.FAKE_SECURITY_HOLD_DIR; // B reads at once
+  await replySession(dir, { inputText: inputFor("review-plan", "B") });
+  await waitSession(dir, { maxWaitSeconds: 30 });
+  hold.release();
+  const err = await first;
+  assert.equal(err && err.code, "SESSION_CHANGED");
+  const calls = claudeCalls();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].prompt, /B-/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "rounds.json"), "utf8")).length, 2);
+  await endSession(dir);
+});
+
+test("claude-cli without the claude CLI: REVIEWER_NOT_FOUND for a 1 MiB input, not EPIPE", { skip: process.platform === "win32" }, async () => {
+  const big = inputFor("review-plan", "nf") + `\n## SESSION_CONTEXT\n${"x".repeat(1024 * 1024)}\n`;
+  let err;
+  // `which` stays reachable; no claude lives in /usr/bin or /bin
+  await withSavedEnv({ PATH: "/usr/bin:/bin" }, () => beginSession({ skill: "review-plan", inputText: big, workingDir: workDir, reviewer: "claude-cli" }).catch(e => { err = e; }));
+  assert.equal(err && err.code, "REVIEWER_NOT_FOUND");
+});
+
+test("claude-cli low-level start: on a Keychain failure the runner's own stdout and stderr carry no helper output", { skip: !DARWIN }, () => {
+  const session = execFileSync(process.execPath, [RUNNER, "init", "--skill-name", "review-plan", "--working-dir", workDir, "--reviewer", "claude-cli"], { encoding: "utf8" }).trim().replace(/^SESSION:/, "");
+  fs.rmSync(process.env.FAKE_SECURITY_TOKEN_FILE, { force: true });
+  const r = spawnSync(process.execPath, [RUNNER, "start", session], { input: "a prompt", encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.equal(JSON.parse(r.stdout).code, "LAUNCH_FAILED");
+  assert.ok(!r.stdout.includes(SECRET_MARKER) && !r.stderr.includes(SECRET_MARKER), "security's stderr stays captured");
+
+  // NODE_DEBUG=child_process would print the spawn's environment: the launch is refused before the token is read
+  fs.writeFileSync(process.env.FAKE_SECURITY_TOKEN_FILE, "token-debug");
+  fs.rmSync(process.env.FAKE_SECURITY_LOG, { force: true });
+  const d = spawnSync(process.execPath, [RUNNER, "start", session], { input: "a prompt", encoding: "utf8", env: { ...process.env, NODE_DEBUG: "child_process" } });
+  assert.equal(JSON.parse(d.stdout).code, "LAUNCH_FAILED");
+  assert.match(JSON.parse(d.stdout).error, /NODE_DEBUG/);
+  assert.ok(!d.stderr.includes("token-debug") && !d.stdout.includes("token-debug"));
+  assert.equal(securityCalls().length, 0);
+});
+
+/** A preload for the runner: the second stdin read of its `verb` fails with `code`, after a first 64 KiB. */
+function stdinFaultFor(verb, code = "EIO") {
+  const preload = path.join(tmp, `stdin-${code}-${verb}.cjs`);
+  fs.writeFileSync(preload, `const fs = require("node:fs"); const read = fs.readSync; let n = 0;
+fs.readSync = function (fd, ...rest) { if (fd === 0 && process.argv[2] === ${JSON.stringify(verb)} && ++n === 2) { const e = new Error(${JSON.stringify(code)}); e.code = ${JSON.stringify(code)}; throw e; } return read.call(this, fd, ...rest); };\n`);
+  return { NODE_OPTIONS: `--require ${preload}` };
+}
+const withTail = (tag, size) => inputFor("review-plan", tag) + `\n## SESSION_CONTEXT\n${"x".repeat(size)}\nTHE-END\n`;
+
+test("a stdin read that fails part way: begin launches nothing, whether the input fits the pipe or not", { skip: process.platform === "win32" }, async () => {
+  setCodexOutput("### VERDICT\n- Status: APPROVE\n- Reason: ok\n");
+  // EBADF too: only a stdin that is closed from the start reads as "no input"
+  for (const [code, size] of [["EIO", 72 * 1024], ["EIO", 1024 * 1024], ["EBADF", 72 * 1024]]) {
+    resetLog();
+    let err;
+    await withSavedEnv(stdinFaultFor("start", code), () =>
+      beginSession({ skill: "review-plan", inputText: withTail(`${code}${size}`, size), workingDir: workDir }).catch(e => { err = e; }));
+    assert.equal(err && err.code, "STDIN_READ_FAILED", `${code} ${size} bytes`);
+    assert.match(err.message, new RegExp(`Cannot read the prompt from stdin \\(${code}\\)`));
+    assert.equal(codexCalls().length, 0, `no reviewer for ${code} ${size} bytes`);
+  }
+});
+
+test("render and finalize answer a failed stdin read with a JSON error, no stack", { skip: process.platform === "win32" }, () => {
+  const session = execFileSync(process.execPath, [RUNNER, "init", "--skill-name", "review-plan", "--working-dir", workDir], { encoding: "utf8" }).trim().replace(/^SESSION:/, "");
+  const big = JSON.stringify({ USER_REQUEST: "x".repeat(200 * 1024) });
+  for (const [verb, args] of [["render", ["render", "--skill", "review-plan", "--template", "round1", "--skills-dir", SKILLS_DIR]], ["finalize", ["finalize", session]]]) {
+    const r = spawnSync(process.execPath, [RUNNER, ...args], { input: big, encoding: "utf8", env: { ...process.env, ...stdinFaultFor(verb) } });
+    assert.equal(r.status, 1, verb);
+    assert.equal(JSON.parse(r.stdout).code, "STDIN_READ_FAILED", verb);
+    assert.doesNotMatch(r.stderr, /\n\s+at /, `${verb}: no stack trace`);
+  }
+});
+
+test("a stdin read that fails part way: reply on a finalized session launches nothing and changes nothing", { skip: process.platform === "win32" }, async () => {
+  resetLog();
+  setCodexOutput("### VERDICT\n- Status: APPROVE\n- Reason: ok\n");
+  const begun = await beginSession({ skill: "review-plan", inputText: inputFor("review-plan", "fin"), workingDir: workDir });
+  assert.equal((await waitSession(begun.session_dir, { maxWaitSeconds: 30 })).next, "done");
+  await endSession(begun.session_dir);
+  const before = snapshot(begun.session_dir);
+  for (const code of ["EIO", "EBADF"]) {
+    let err;
+    await withSavedEnv(stdinFaultFor("resume", code), () =>
+      replySession(begun.session_dir, { inputText: withTail(`fin2${code}`, 1024 * 1024) }).catch(e => { err = e; }));
+    assert.equal(err && err.code, "STDIN_READ_FAILED", code);
+    assert.deepEqual(snapshot(begun.session_dir), before, `${code}: state, rounds, meta.json and every other file as they were`);
+    assert.equal(codexCalls().length, 1, `${code}: only round 1 ever ran`);
+  }
+});
+
+/** A preload for the runner's `verb`: its stdin read number `at` behaves as `how` ("EAGAIN" throws it once; "EOF" returns 0). */
+function stdinQuirkFor(verb, at, how) {
+  const preload = path.join(tmp, `stdin-${how}-${at}-${verb}.cjs`);
+  fs.writeFileSync(preload, `const fs = require("node:fs"); const read = fs.readSync; let n = 0;
+fs.readSync = function (fd, ...rest) {
+  if (fd === 0 && process.argv[2] === ${JSON.stringify(verb)} && ++n === ${at}) {
+    if (${JSON.stringify(how)} === "EOF") return 0;
+    const e = new Error("EAGAIN"); e.code = "EAGAIN"; throw e;
+  }
+  return read.call(this, fd, ...rest);
+};\n`);
+  return { NODE_OPTIONS: `--require ${preload}` };
+}
+
+test("a reply whose stdin is not there yet waits for it: the reviewer gets the new prompt, never the last round's", { skip: process.platform === "win32" }, async () => {
+  resetLog();
+  setCodexOutput("### ISSUE-1: Something\n- Category: correctness\n- Severity: high\n- Problem: p\n\n### VERDICT\n- Status: REVISE\n");
+  const begun = await beginSession({ skill: "review-plan", inputText: inputFor("review-plan", "late1"), workingDir: workDir });
+  assert.equal((await waitSession(begun.session_dir, { maxWaitSeconds: 30 })).next, "respond");
+  for (const size of [0, 1024 * 1024]) {
+    setCodexOutput("### ISSUE-1: Something\n- Category: correctness\n- Severity: high\n- Problem: p\n\n### VERDICT\n- Status: REVISE\n");
+    const tag = `late-${size}`;
+    await withSavedEnv(stdinQuirkFor("resume", 1, "EAGAIN"), () =>
+      replySession(begun.session_dir, { inputText: size ? withTail(tag, size) : inputFor("review-plan", tag) }));
+    await waitSession(begun.session_dir, { maxWaitSeconds: 30 });
+    const last = codexCalls().at(-1);
+    assert.ok(last.prompt.includes(`${tag}-`), `${size}: the new reply reached the reviewer`);
+  }
+  await endSession(begun.session_dir);
+});
+
+test("a stdin that ends early is STDIN_READ_FAILED: nothing launched, the session as it was", { skip: process.platform === "win32" }, async () => {
+  resetLog();
+  setCodexOutput("### ISSUE-1: Something\n- Category: correctness\n- Severity: high\n- Problem: p\n\n### VERDICT\n- Status: REVISE\n");
+  let err;
+  await withSavedEnv(stdinQuirkFor("start", 2, "EOF"), () =>
+    beginSession({ skill: "review-plan", inputText: withTail("short1", 1024 * 1024), workingDir: workDir }).catch(e => { err = e; }));
+  assert.equal(err && err.code, "STDIN_READ_FAILED");
+  assert.match(err.message, /got 65536 of \d+ bytes/);
+  assert.equal(codexCalls().length, 0);
+
+  const begun = await beginSession({ skill: "review-plan", inputText: inputFor("review-plan", "short2"), workingDir: workDir });
+  await waitSession(begun.session_dir, { maxWaitSeconds: 30 });
+  const before = snapshot(begun.session_dir);
+  err = undefined;
+  await withSavedEnv(stdinQuirkFor("resume", 2, "EOF"), () =>
+    replySession(begun.session_dir, { inputText: withTail("short3", 1024 * 1024) }).catch(e => { err = e; }));
+  assert.equal(err && err.code, "STDIN_READ_FAILED");
+  assert.deepEqual(snapshot(begun.session_dir), before);
+  assert.equal(codexCalls().length, 1);
+  await endSession(begun.session_dir);
+});
+
+test("the expected stdin size never reaches the reviewer", { skip: !DARWIN }, async () => {
+  fs.rmSync(process.env.FAKE_CLAUDE_LOG, { force: true });
+  fs.writeFileSync(process.env.FAKE_SECURITY_TOKEN_FILE, "token-A");
+  fs.writeFileSync(process.env.FAKE_CLAUDE_OUTPUT, "### VERDICT\n- Status: APPROVE\n- Reason: ok\n");
+  const begun = await beginSession({ skill: "review-plan", inputText: inputFor("review-plan", "nobytes"), workingDir: workDir, reviewer: "claude-cli" });
+  await waitSession(begun.session_dir, { maxWaitSeconds: 30 });
+  await endSession(begun.session_dir);
+  assert.equal(claudeCalls()[0].stdinBytes, null);
 });

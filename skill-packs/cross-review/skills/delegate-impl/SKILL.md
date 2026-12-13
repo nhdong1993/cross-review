@@ -45,7 +45,7 @@ The runner keeps all session state; you supply content and follow `next`.
 - **Input.** One markdown string of placeholder values: `NAME: value` lines first (optionally
   between `---` lines), then one `## NAME` section per multi-line value.
 - **Start:** `delegate_begin {input, working_dir, reviewer?, model?, effort?}`.
-- **Who does the work.** Pass `reviewer` (`codex`, `claude` for Claude Code, `agy` for Antigravity, `grok` for Grok Build),
+- **Who does the work.** Pass `reviewer` (`codex`, `claude` for Claude Code, `agy` for Antigravity, `grok` for Grok Build, `claude-cli` for the Claude CLI with its Keychain login),
   `model` or `effort` only when the user names one; otherwise omit them and the settings decide
   (workspace, then global), else Codex with its default model and effort `high`. Never choose one
   from the size of the task. The session keeps them for every round.

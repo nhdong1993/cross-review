@@ -844,7 +844,7 @@ function onPlanClick(e) {
 
 const AVATAR = { rv: "avatars/reviewer.png", ag: "avatars/agent.png", us: "avatars/you.png" };
 const NAME = { rv: "Reviewer", ag: "Agent", us: "You" };
-const REVIEWER_LETTERS = { codex: "CX", claude: "CC", agy: "AG", grok: "GK" };
+const REVIEWER_LETTERS = { codex: "CX", claude: "CC", agy: "AG", grok: "GK", "claude-cli": "CL" };
 // MCP clients that are one of the reviewer CLIs: their letters and chip colour
 const CALLER_FAMILY = { "claude-code": "claude", "codex-mcp-client": "codex", "antigravity-client": "agy" };
 const CALLER_LETTERS = Object.fromEntries(Object.entries(CALLER_FAMILY).map(([name, fam]) => [name, REVIEWER_LETTERS[fam]]));
@@ -1426,10 +1426,14 @@ function effectiveModel(reviewer) {
   return resolveHere({ global: globalHere(), workspace: workspaceHere(), skill: null, key: "model", reviewer }).value || reviewerInfo(reviewer).defaultModel;
 }
 
-/** The CLI line under Reviewer: version and sign-in (agy and grok report no sign-in), or the CLI missing. */
+/**
+ * The CLI line under Reviewer: version and sign-in (agy and grok report no sign-in), or the CLI
+ * missing. claude-cli reports whether its Keychain item exists instead, which is not a sign-in.
+ */
 function cliLine(name) {
   const cli = reviewerInfo(name).cli;
   if (!cli || !cli.version) return `The ${name} CLI was not found.`;
+  if (typeof cli.keychain === "boolean") return `${cli.version}, Keychain item ${cli.keychain ? "found" : "not found"}`;
   return typeof cli.loggedIn === "boolean" ? `${cli.version}, ${cli.loggedIn ? "signed in" : "not signed in"}` : cli.version;
 }
 

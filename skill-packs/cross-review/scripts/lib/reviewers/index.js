@@ -5,14 +5,17 @@
 // Optional: encodePrompt(text) (what goes on stdin when the CLI does not read plain text),
 // efforts (the fixed effort levels, or null when they depend on the model) and
 // checkSelection({model, effort}) → {ok: true} | {ok: false, message} (run before begin and
-// reply launch anything; a failure is INVALID_SELECTION).
+// reply launch anything; a failure is INVALID_SELECTION), launchEnv(env) → the reviewer process's
+// environment (start and resume call it after reading the prompt and before touching the session;
+// a throw is LAUNCH_FAILED).
 
 import * as agy from "./agy.js";
 import * as claude from "./claude.js";
+import * as claudeCli from "./claude-cli.js";
 import * as codex from "./codex.js";
 import * as grok from "./grok.js";
 
-const REVIEWERS = { codex, claude, agy, grok };
+const REVIEWERS = { codex, claude, agy, grok, "claude-cli": claudeCli };
 
 export const DEFAULT_REVIEWER = "codex";
 export const REVIEWER_NAMES = Object.keys(REVIEWERS);

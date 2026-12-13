@@ -56,6 +56,7 @@ const CASES = [
   // no title in clientInfo: the model names Antigravity's client
   ["c-agy", "alpha", { name: "antigravity-client", version: "1.0.0" }, "agy", ["AG", "agy", "AG", "agy", "Antigravity → Antigravity"]],
   ["c-blank-title", "alpha", { name: "codex-mcp-client", title: "   " }, "grok", ["CX", "codex", "GK", "grok", "codex-mcp-client → Grok Build"]],
+  ["c-claude-cli", "alpha", CLAUDE, "claude-cli", ["CC", "claude", "CL", "claude-cli", "Claude Code → Claude CLI"]],
   ["c-amp", "alpha", { name: "zed", title: "A&B" }, "codex", ["A", "other", "CX", "codex", "A&B → Codex"]],
   ["c-lt", "alpha", { name: "x", title: "<b>" }, "codex", ["<", "other", "CX", "codex", "<b> → Codex"]],
   ["c-ctor", "beta", { name: "constructor", title: "Invented Agent" }, "codex", ["I", "other", "CX", "codex", "Invented Agent → Codex"]],
@@ -114,7 +115,7 @@ const HISTORY_ROWS = CASES.length + ARCHIVED.length + 1;
 const EXPECT = Object.fromEntries([["c-think", ["CC", "claude", "CX", "codex", "Claude Code → Codex"]], ...CASES.map(([k, , , , e]) => [k, e]), ...ARCHIVED.map(([k, , e]) => [k, e]), ...LIVE.map(([k, , e]) => [k, e])]);
 
 const cat = { listModels: async () => [], defaultModel: () => null, cliInfo: async () => ({ version: "invented", loggedIn: true }) };
-const catalogs = { codex: cat, claude: cat, agy: cat, grok: cat };
+const catalogs = { codex: cat, claude: cat, agy: cat, grok: cat, "claude-cli": cat };
 // started inside the try below, so a Chrome that does not start still leaves nothing behind
 let d = null;
 let browser = null;
@@ -232,7 +233,9 @@ try {
     return {
       running: runW.map(anim), still: [...new Set(others.map(anim))],
       tilt: [tilt(sample.querySelector(".chip.c")), tilt(sample.querySelector(".chip.w"))],
-      colours: new Set(["claude", "codex", "agy", "grok"].map(bg)).size,
+      colours: new Set(["claude", "codex", "agy", "grok", "claude-cli"].map(bg)).size,
+      // a chip with no background of its own would also count as a colour of its own
+      clear: ["claude", "codex", "agy", "grok", "claude-cli"].filter(k => /^(transparent|rgba\\(0, 0, 0, 0\\))$/.test(bg(k))),
     };
   })()`;
   const m = await page.evaluate(motion);
@@ -240,7 +243,8 @@ try {
   assert.notEqual(m.running[0], "none", "the running row's worker moves");
   assert.deepEqual(m.still, ["none"], "no other chip moves");
   assert.deepEqual(m.tilt, [-1, 1], "the caller leans left, the worker right");
-  assert.equal(m.colours, 4, "one colour per CLI");
+  assert.equal(m.colours, 5, "one colour per CLI");
+  assert.deepEqual(m.clear, [], "every worker chip has its own background");
   await page.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   assert.deepEqual((await page.evaluate(motion)).running, ["none"], "reduced motion stops it");
   await page.call("Emulation.setEmulatedMedia", { features: [] });

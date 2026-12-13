@@ -200,12 +200,16 @@ test("validate reviewers: unknown reviewer, unknown key, Claude effort, skills",
       agy: { model: "gemini-x-flash", effort: "medium" },
       // Grok's levels depend on the model ("none" is one of grok-4.3's): any level name passes
       grok: { model: "grok-4.6", effort: "none", skills: { "review-impl": { model: "grok-4.7", effort: "xhigh" } } },
+      "claude-cli": { model: "opus", effort: "max", skills: { "delegate-impl": { model: "sonnet" } } },
     },
   }), []);
+  assert.deepEqual(validateConfig({ reviewer: "claude-cli" }), []);
+  // Claude CLI has Claude Code's fixed levels
+  assert.deepEqual(validateConfig({ reviewers: { "claude-cli": { effort: "none" } } }), ['reviewers.claude-cli.effort: must be one of low, medium, high, xhigh, max']);
   // legacy keys next to reviewers stay valid
   assert.deepEqual(validateConfig({ model: "gpt-x", skills: { "review-pr": { effort: "low" } }, reviewers: { codex: { effort: "high" } } }), []);
   const bad = [
-    [{ reviewers: { gemini: { model: "m" } } }, 'reviewers: unknown reviewer "gemini" (known: codex, claude, agy, grok)'],
+    [{ reviewers: { gemini: { model: "m" } } }, 'reviewers: unknown reviewer "gemini" (known: codex, claude, agy, grok, claude-cli)'],
     [{ reviewers: { codex: { colour: "red" } } }, /reviewers\.codex: unknown key "colour"/],
     [{ reviewers: { claude: { effort: "huge" } } }, "reviewers.claude.effort: must be one of low, medium, high, xhigh, max"],
     [{ reviewers: { claude: { skills: { "review-plan": { effort: "huge" } } } } }, /reviewers\.claude\.skills\.review-plan\.effort: must be one of/],

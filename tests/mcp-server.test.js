@@ -6,7 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { createHash } from "node:crypto";
+
+import { writeFakeClaude } from "./helpers/fake-claude.js";
 import { writeFakeCodex } from "./helpers/fake-codex.js";
+import { writeFakeSecurity } from "./helpers/fake-security.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PACK = path.join(ROOT, "skill-packs/cross-review");
@@ -33,6 +37,8 @@ before(() => {
   const bin = path.join(tmp, "bin");
   fs.mkdirSync(bin);
   writeFakeCodex(bin);
+  writeFakeClaude(bin);
+  writeFakeSecurity(bin);
   workDir = path.join(tmp, "work");
   fs.mkdirSync(workDir);
   outputPath = path.join(tmp, "codex-output.md");
@@ -45,6 +51,10 @@ before(() => {
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
     FAKE_CODEX_LOG: path.join(tmp, "codex-log.jsonl"),
     FAKE_CODEX_OUTPUT: outputPath,
+    FAKE_CLAUDE_LOG: path.join(tmp, "claude-log.jsonl"),
+    FAKE_CLAUDE_OUTPUT: path.join(tmp, "claude-output.md"),
+    FAKE_SECURITY_LOG: path.join(tmp, "security-log.jsonl"),
+    FAKE_SECURITY_TOKEN_FILE: path.join(tmp, "keychain-token"),
   };
 });
 
@@ -84,14 +94,14 @@ test("lists the four review tools and the two delegate tools, hinted by what the
       assert.equal(t.annotations?.readOnlyHint, !writes, `${t.name} readOnlyHint`);
     }
     const begin = tools.find(t => t.name === "review_begin");
-    assert.deepEqual(begin.inputSchema.properties.reviewer.enum, ["codex", "claude", "agy", "grok"]);
+    assert.deepEqual(begin.inputSchema.properties.reviewer.enum, ["codex", "claude", "agy", "grok", "claude-cli"]);
     assert.ok(!begin.inputSchema.required.includes("reviewer"));
     // An implementation skill must not be reachable through the read-only-hinted review entry point
     assert.deepEqual(begin.inputSchema.properties.skill.enum.sort(),
       ["review-impl", "review-plan", "review-pr", "review-think"]);
     const delegate = tools.find(t => t.name === "delegate_begin");
     assert.ok(!("skill" in delegate.inputSchema.properties), "delegate_begin has no skill parameter");
-    assert.deepEqual(delegate.inputSchema.properties.reviewer.enum, ["codex", "claude", "agy", "grok"]);
+    assert.deepEqual(delegate.inputSchema.properties.reviewer.enum, ["codex", "claude", "agy", "grok", "claude-cli"]);
     // begin and reply return while the reviewer still works and nothing wakes the caller: every
     // description says so, and none calls it background work (which clients report back on)
     const text = name => tools.find(t => t.name === name).description;
@@ -122,6 +132,37 @@ test("delegate_begin → review_wait → review_end: DONE finalizes the session"
     assert.equal(waited.body.next_reason, "completed");
     const ended = await call(client, "review_end", { session_dir: begun.body.session_dir });
     assert.equal(ended.body.finalized, true);
+  } finally {
+    await client.close();
+  }
+});
+
+// The runner reads process.platform and the fake `security` needs a direct executable: macOS only.
+test("delegate with claude-cli: two rounds, full access, the same thread, the Keychain token of each turn", { skip: process.platform !== "darwin" }, async () => {
+  const sha = s => createHash("sha256").update(s).digest("hex");
+  fs.writeFileSync(env.FAKE_SECURITY_TOKEN_FILE, "token-A");
+  fs.writeFileSync(env.FAKE_CLAUDE_OUTPUT, "### SUMMARY\nhalf\n\n### VERDICT\n- Status: BLOCKED\n- Reason: need input\n");
+  const { client } = await connect();
+  try {
+    const begun = await call(client, "delegate_begin", { input: DELEGATE_INPUT, working_dir: workDir, reviewer: "claude-cli" });
+    assert.equal(begun.isError, false, JSON.stringify(begun.body));
+    const dir = begun.body.session_dir;
+    assert.equal((await call(client, "review_wait", { session_dir: dir, max_wait_seconds: 30 })).body.next, "respond");
+    fs.writeFileSync(env.FAKE_SECURITY_TOKEN_FILE, "token-B");
+    fs.writeFileSync(env.FAKE_CLAUDE_OUTPUT, "### SUMMARY\ndone\n\n### VERDICT\n- Status: DONE\n- Reason: ok\n");
+    const replied = await call(client, "delegate_reply", { session_dir: dir, input: "## CHANGE_REQUESTS\nfinish it\n" });
+    assert.equal(replied.isError, false, JSON.stringify(replied.body));
+    assert.equal((await call(client, "review_wait", { session_dir: dir, max_wait_seconds: 30 })).body.next, "done");
+    assert.equal((await call(client, "review_end", { session_dir: dir })).body.finalized, true);
+    const state = JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8"));
+    assert.deepEqual([state.reviewer, state.skill_name, state.sandbox], ["claude-cli", "delegate-impl", "danger-full-access"]);
+    const calls = fs.readFileSync(env.FAKE_CLAUDE_LOG, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    assert.equal(calls.length, 2);
+    assert.match(calls[0].prompt, /Add a hello function/);
+    assert.match(calls[1].prompt, /finish it/);
+    assert.ok(calls.every(c => c.args.includes("--dangerously-skip-permissions") && c.reviewerEnv === "claude-cli"));
+    assert.equal(calls[1].args[calls[1].args.indexOf("--resume") + 1], "session-fake-1");
+    assert.deepEqual(calls.map(c => c.oauth), [sha("token-A"), sha("token-B")]);
   } finally {
     await client.close();
   }

@@ -50,6 +50,7 @@ const catalog = {
   defaultModel: () => "model-a",
   cliInfo: async () => ({ version: "codex-cli 9.9.9-invented", loggedIn: true }),
 };
+let cliKeychain = true;
 // Claude Code lists aliases and takes any full name; agy groups its models into families, one without levels
 const catalogs = {
   codex: catalog,
@@ -74,6 +75,12 @@ const catalogs = {
     ],
     defaultModel: () => null,
     cliInfo: async () => ({ version: "grok 9.9.9 (invented)", loggedIn: null }),
+  },
+  // Whether the Keychain item exists, not a sign-in; the test switches `cliKeychain` to see each wording
+  "claude-cli": {
+    listModels: async () => [{ slug: "opus", name: "Opus", description: "", efforts: ["low", "high"] }],
+    defaultModel: () => null,
+    cliInfo: async () => ({ version: "9.9.9 (Claude CLI, invented)", loggedIn: null, keychain: cliKeychain }),
   },
 };
 const d = await startDashboard({ root, port: 0, open: false, discoveryFile: null, catalogs });
@@ -536,7 +543,7 @@ try {
   // without levels turns the effort off. Each lands under reviewers.<name> in the file, and
   // Codex's entry stays as it was
   await page.evaluate(`location.hash = "#/settings"`);
-  await page.waitFor(`document.getElementById("preview-title").textContent === "Show ~/.cross-review/config.json" && document.querySelectorAll("#f-reviewer-set option").length === 4`);
+  await page.waitFor(`document.getElementById("preview-title").textContent === "Show ~/.cross-review/config.json" && document.querySelectorAll("#f-reviewer-set option").length === 5`);
   const readGlobal = () => JSON.parse(fs.readFileSync(globalFile, "utf8"));
   const untilFile = async check => {
     for (let i = 0; i < 50 && !check(readGlobal()); i++) await new Promise(r => setTimeout(r, 100));
@@ -544,7 +551,7 @@ try {
   };
   const change = (sel, value) => page.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
   const codexBefore = readGlobal().reviewers.codex;
-  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#f-reviewer-set option")].map(o => o.textContent)`), ["Codex", "Claude Code", "Antigravity", "Grok Build"]);
+  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#f-reviewer-set option")].map(o => o.textContent)`), ["Codex", "Claude Code", "Antigravity", "Grok Build", "Claude CLI"]);
   assert.equal(await page.evaluate(`document.getElementById("f-target").value`), "codex");
   await change("#f-reviewer-set", "claude");
   const claudeForm = await page.evaluate(`({
@@ -569,6 +576,18 @@ try {
   assert.equal(file.reviewers.claude.model, "claude-opus-5-5");
   await page.waitFor(`document.querySelector("#f-model-set option:checked").textContent === "claude-opus-5-5"`);
   assert.deepEqual(file.reviewers.codex, codexBefore, "Codex's entry is untouched");
+  // Claude CLI reports its Keychain item, never a sign-in; a lookup that failed shows the version only
+  await change("#f-reviewer-set", "claude-cli");
+  await untilFile(f => f.reviewer === "claude-cli");
+  assert.equal(await page.evaluate(`document.getElementById("reviewer-help").textContent`), "9.9.9 (Claude CLI, invented), Keychain item found");
+  for (const [keychain, help] of [[false, "9.9.9 (Claude CLI, invented), Keychain item not found"], [null, "9.9.9 (Claude CLI, invented)"]]) {
+    cliKeychain = keychain;
+    await page.evaluate(`fetch("/api/models?reviewer=claude-cli").then(() => location.reload())`);
+    await page.waitFor(`document.getElementById("reviewer-help") && document.getElementById("reviewer-help").textContent === ${JSON.stringify(help)}`);
+  }
+  cliKeychain = true;
+  await change("#f-reviewer-set", "claude");
+  await untilFile(f => f.reviewer === "claude");
   // a skill row writes under the reviewer shown
   await change(`#per-skill select[data-path="reviewers.claude.skills.review-pr.effort"]`, "max");
   file = await untilFile(f => f.reviewers.claude.skills && f.reviewers.claude.skills["review-pr"]);

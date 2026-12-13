@@ -1573,9 +1573,9 @@ test("settings payload per reviewer: one entry each; a failing catalog is isolat
   const { d } = await serve({ catalogs: { codex: CATALOG, claude: catalogOf("claude 9.9.9-invented", CLAUDE_MODELS, "opus"), agy } });
   try {
     const s = await getJson(d, "/api/settings");
-    assert.deepEqual(s.reviewerNames, ["codex", "claude", "agy", "grok"]);
+    assert.deepEqual(s.reviewerNames, ["codex", "claude", "agy", "grok", "claude-cli"]);
     assert.equal(s.defaultReviewer, "codex");
-    assert.deepEqual(Object.keys(s.reviewers), ["codex", "claude", "agy", "grok"]);
+    assert.deepEqual(Object.keys(s.reviewers), ["codex", "claude", "agy", "grok", "claude-cli"]);
     for (const k of ["models", "codexDefault", "reviewer"]) assert.equal(s[k], undefined, `no top-level ${k}`);
     const { codex, claude, agy: a } = s.reviewers;
     assert.deepEqual([codex.label, codex.models[0].slug, codex.defaultModel, codex.cli.version, codex.efforts, codex.allowCustomModel],
@@ -1586,6 +1586,9 @@ test("settings payload per reviewer: one entry each; a failing catalog is isolat
     // Grok: no catalog was given here; its levels depend on the model and any model name is allowed
     const g = s.reviewers.grok;
     assert.deepEqual([g.label, g.models, g.defaultModel, g.cli, g.efforts, g.allowCustomModel], ["Grok Build", null, null, null, null, true]);
+    // Claude CLI: Claude Code's levels and any model name
+    const c = s.reviewers["claude-cli"];
+    assert.deepEqual([c.label, c.efforts, c.allowCustomModel], ["Claude CLI", ["low", "medium", "high", "xhigh", "max"], true]);
     for (const r of Object.values(s.reviewers)) assert.equal(typeof r.modelsRefreshing, "boolean");
   } finally {
     await d.close();

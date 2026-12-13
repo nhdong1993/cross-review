@@ -6,7 +6,7 @@ export const SKILLS = ["review-plan", "review-impl", "review-think", "review-pr"
 /** Efforts offered when the model catalog is unavailable. */
 export const FALLBACK_EFFORTS = ["low", "medium", "high", "xhigh"];
 export const OTHER = "__other__";
-export const REVIEWERS = { codex: "Codex", claude: "Claude Code", agy: "Antigravity", grok: "Grok Build" };
+export const REVIEWERS = { codex: "Codex", claude: "Claude Code", agy: "Antigravity", grok: "Grok Build", "claude-cli": "Claude CLI" };
 export const DEFAULT_REVIEWER = "codex";
 
 const opt = (value, label, selected) => ({ value, label, selected: Boolean(selected) });

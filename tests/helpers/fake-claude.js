@@ -1,4 +1,5 @@
-// Fake `claude` executable for tests: logs its args, stdin prompt and CROSS_REVIEW_REVIEWER to
+// Fake `claude` executable for tests: logs its args, stdin prompt, CROSS_REVIEW_REVIEWER, the sha256
+// of CLAUDE_CODE_OAUTH_TOKEN, which other auth variables are set, and CLAUDE_CODE_USE_POWERSHELL_TOOL to
 // FAKE_CLAUDE_LOG, then prints a stream-json turn whose result is the content of FAKE_CLAUDE_OUTPUT.
 // The session id is "session-fake-1"; FAKE_CLAUDE_ERROR ends the turn with is_error (subtype "success").
 import { writeFakeCli } from "./fake-cli.js";
@@ -8,7 +9,17 @@ export function writeFakeClaude(binDir) {
 const fs = require("node:fs");
 let prompt = "";
 try { prompt = fs.readFileSync(0, "utf8"); } catch {}
-fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ args: process.argv.slice(2), prompt, reviewerEnv: process.env.CROSS_REVIEW_REVIEWER ?? null }) + "\\n");
+const tok = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+// the ten variables that sign Claude in another way, named here independently of the adapter
+const auth = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "CLAUDE_CODE_USE_MANTLE"];
+fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({
+  args: process.argv.slice(2), prompt, reviewerEnv: process.env.CROSS_REVIEW_REVIEWER ?? null,
+  // the token's hash, never its value
+  oauth: tok === undefined ? null : require("node:crypto").createHash("sha256").update(tok).digest("hex"),
+  authEnv: auth.filter(k => process.env[k] !== undefined), power: process.env.CLAUDE_CODE_USE_POWERSHELL_TOOL ?? null,
+  unrelated: process.env.CLAUDE_CODE_USE_UNRELATED_CONTROL ?? null, stdinBytes: process.env.CROSS_REVIEW_STDIN_BYTES ?? null,
+}) + "\\n");
 const sid = "session-fake-1";
 const text = fs.readFileSync(process.env.FAKE_CLAUDE_OUTPUT, "utf8");
 const out = [

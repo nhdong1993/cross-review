@@ -240,7 +240,7 @@ th.w-who { width: 70px; }
 .duo .chip.w, .m.r .mark .chip { transform: rotate(8deg); }
 .duo:hover .chip { transform: none; }
 .duo .to { color: var(--muted); font-size: 11px; }
-.chip.k-claude { background: #c96442; } .chip.k-codex { background: #2a2925; } .chip.k-agy { background: #3567d6; } .chip.k-grok { background: #6b6862; }
+.chip.k-claude { background: #c96442; } .chip.k-codex { background: #2a2925; } .chip.k-agy { background: #3567d6; } .chip.k-grok { background: #6b6862; } .chip.k-claude-cli { background: #8a3b22; }
 .chip.k-other, .chip.k-none { background: none; color: var(--muted); box-shadow: none; border: 1px dashed #c4c0b5; line-height: 14px; }
 .duo.run .chip.w { animation: bob 1.1s ease-in-out infinite; }
 @keyframes bob { 0%, 100% { transform: rotate(8deg); } 50% { transform: rotate(-4deg) translateY(-2px); } }
