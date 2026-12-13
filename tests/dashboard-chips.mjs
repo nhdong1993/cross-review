@@ -79,6 +79,8 @@ const root = path.join(tmp, "root");
 const ws = name => path.join(root, name);
 CASES.forEach(([key, w, caller, reviewer], i) => ended(ws(w), `review-impl-20261015-${700 + i}`, {
   title: key === "c-long" ? LONG : `[${key}] Invented review.`, caller, reviewer, t: now - 90000 + i * 600,
+  // an unbroken model name in the session page's facts: it must wrap, not scroll the sidebar sideways
+  ...(key === "c-claude" ? { state: { model: "enterprise_code_review_instruct_snapshot_20261015" } } : {}),
 }));
 // a peer review: its "independent analysis" header is the widest one a thread has
 const PEER = "### Position\nStart with a fixed set.\n\n### Key Insights\n- Fewer migrations.\n\n### Suggested Status\nCONSENSUS\n";
@@ -266,9 +268,12 @@ try {
     const facts = [...document.querySelectorAll("#facts h3 .duo")].map(x => [...x.querySelectorAll(".chip")].map(c => c.textContent));
     const anim = [...document.querySelectorAll("#thread .chip, #facts .chip")].map(c => getComputedStyle(c).animationName);
     const heads = () => [...document.querySelectorAll("#thread .who")].map(w => w.getBoundingClientRect().height);
-    return { roles, facts, anim: [...new Set(anim)], on: heads(), off: ${HIDE}("#thread .mark .chip", heads) };
+    const side = document.querySelector("#detail aside");
+    return { roles, facts, anim: [...new Set(anim)], on: heads(), off: ${HIDE}("#thread .mark .chip", heads), side: [side.scrollWidth, side.clientWidth] };
   })()`);
   assert.deepEqual(detail.facts, [["CC", "CX"]]);
+  // neither the tilted chip beside Session nor the long model name makes the sidebar scroll sideways
+  assert.ok(detail.side[0] <= detail.side[1], `sidebar scrolls sideways: ${detail.side}`);
   for (const x of detail.roles) assert.deepEqual(x.chips, x.who === "rv" ? ["CX"] : x.who === "ag" ? ["CC"] : [], JSON.stringify(x));
   assert.ok(detail.roles.every(x => x.onAvatar), "each chip sits on its avatar");
   assert.ok(detail.roles.some(x => x.who === "rv") && detail.roles.some(x => x.who === "ag"));
@@ -284,6 +289,11 @@ try {
   assert.equal(narrow.chips, narrow.msgs, "one chip per Reviewer/Agent message");
   narrow.on.forEach((h, i) => assert.ok(h <= narrow.off[i] + 0.5, `700px header ${i}: ${h} > ${narrow.off[i]}`));
   await think.call("Page.close").catch(() => {});
+  // a short window: the wrapped model name must not squeeze the issue list to nothing
+  const short = await open(932, 430, href, `document.querySelector("#ledger .iss")`);
+  const ledger = await short.evaluate(`document.getElementById("ledger").clientHeight`);
+  assert.ok(ledger >= 30, `issue list squeezed to ${ledger}px`);
+  await short.call("Page.close").catch(() => {});
   ok("AC-5");
   ok("AC-6");
   await page.screenshot(path.join(shots, "session-1400.png"), { fullPage: false });

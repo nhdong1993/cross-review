@@ -192,6 +192,8 @@ td.clip > .with-eff { display: flex; align-items: baseline; }
 .trail i { font-style: normal; color: var(--muted); }
 .facts { font-size: 13px; } .facts div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--rule2); }
 .facts div span:first-child { color: var(--muted); }
+/* a long unbroken value (a custom model name, a client title) wraps instead of scrolling the sidebar sideways */
+#facts > div > span:last-child { overflow-wrap: anywhere; }
 
 /* settings */
 .scope { display: flex; gap: 22px; align-items: baseline; margin: 10px 0 4px; }
@@ -251,7 +253,8 @@ th.w-who { width: 70px; }
 .mark .chip { position: absolute; right: -9px; bottom: -7px; box-shadow: 0 0 0 2px var(--paper); }
 .mark .chip.k-other, .mark .chip.k-none { background: var(--paper); }
 #facts h3 { display: flex; align-items: center; justify-content: space-between; }
-#facts h3 .duo { margin-top: 0; }
+/* room for the rotated chip: past the edge it would make the scrolling sidebar scroll sideways */
+#facts h3 .duo { margin-top: 0; padding-right: 2px; }
 /* History pages: as many rows as fit the window */
 .pager { display: flex; justify-content: flex-end; align-items: center; gap: 14px; margin-top: 10px; font-size: 13px; color: var(--soft); }
 .pager:empty { display: none; }
@@ -281,7 +284,8 @@ td.brk { overflow-wrap: anywhere; }
 /* in a session's sidebar only the issue list scrolls; Session and the Issues heading stay in place */
 #detail aside { display: flex; flex-direction: column; }
 #issues-box { display: none; } #issues-box.on { display: flex; flex-direction: column; min-height: 0; }
-#ledger { overflow-y: auto; min-height: 0; }
+/* two lines at least: in a short window the sidebar scrolls instead of hiding the list */
+#ledger { overflow-y: auto; min-height: 2lh; }
 .bubble h3 { font: 600 14px var(--sans); margin: 10px 0 4px; } .bubble h3:first-child { margin-top: 0; }
 .bubble p { margin: 0 0 6px; } .bubble p:last-child { margin-bottom: 0; }
 .bubble ul, .bubble ol { margin: 4px 0 6px; padding-left: 20px; }
