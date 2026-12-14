@@ -405,6 +405,8 @@ const str = x => (typeof x === "string" ? x : "");
  *  another process are skipped (never deleted: the wrapper prunes them). */
 const SEATS = new Set([1, 2, 3, 4]);
 const CLASSES = new Set(["light", "heavy", "unknown"]);
+// why the wrapper sent a waiter down the serial path (its record's class_reason); no_arbiter without a repo is no_repository
+const ALONE = new Set(["no_arbiter", "no_repository", "one_slot", "slots", "observer", "owner_file", "listing"]);
 
 /** `keys` (optional Map) receives each listed run's command key, which is never published. */
 export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, step = readStep, keys = null } = {}) {
@@ -451,6 +453,11 @@ export function readTestRuns({ paths = testSlotPaths(), processRows = psRows, st
     if (keys && typeof r.key === "string" && r.proto === 2 && r.mode === "parallel") {
       // its (repo, label) family, as the wrapper names it: only with a repo id the wrapper accepts
       keys.set(r.pid, { key: r.key, family: typeof r.repo_id === "string" && /^[0-9a-f]{16}$/.test(r.repo_id) && typeof r.label === "string" ? `${r.repo_id}/${r.label}` : null });
+    }
+    // a waiter on the serial path runs alone: it waits for every seat, whatever runs and whatever the observer says
+    if (r.state === "waiting" && r.proto === 2 && r.mode === "serial") {
+      const why = r.class_reason === "no_arbiter" && !str(r.repo) ? "no_repository" : r.class_reason;
+      run.alone = ALONE.has(why) ? why : "";
     }
     if (r.state === "running") {
       const pids = stepCandidates(rows, r.pid, r.payload);
@@ -617,7 +624,7 @@ export function readTests({ paths = testSlotPaths(), processRows = psRows, step 
   }
   const head = out.runs.find(r => r.state === "waiting" && !r.stopped && !r.exited);
   const sh = d.shadow;
-  if (head && sh && typeof sh === "object" && same(sh, { pid: head.pid, pstart: recStart.get(head.pid) }) && typeof sh.reason === "string"
+  if (head && !("alone" in head) && sh && typeof sh === "object" && same(sh, { pid: head.pid, pstart: recStart.get(head.pid) }) && typeof sh.reason === "string"
     && out.runs.some(r => r.state === "running" && !r.exited && same(sh.incumbent, { pid: r.pid, pstart: recStart.get(r.pid) }))) {
     head.shadow = { passed: sh.passed === true, reason: sh.reason };
   }

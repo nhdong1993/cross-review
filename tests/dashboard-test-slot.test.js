@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { lockHolder, parseTestSlotConf, psRows, readHistory, readStep, readTestRuns, readTests, readTestSlotConf, saveTestSlotKey, selectStep, stepCandidates, testSlotPaths, TEST_SLOT_DEFAULTS } from "../skill-packs/cross-review/scripts/lib/dashboard/test-slot.js";
 import { startDashboard } from "../skill-packs/cross-review/scripts/lib/dashboard/server.js";
 import { saveBanner } from "../skill-packs/cross-review/scripts/lib/dashboard/ui/settings.js";
+import { aloneText } from "../skill-packs/cross-review/scripts/lib/dashboard/ui/app.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MODULE = path.join(HERE, "../skill-packs/cross-review/scripts/lib/dashboard/test-slot.js");
@@ -909,6 +910,34 @@ test("observation: a waiter's class comes from a fresh observer's classes; absen
     const out = readTests({ paths: p, processRows: () => ROWS, step: () => null, now: 1003 });
     assert.equal(out.runs.find(r => r.pid === 200).cls, null, JSON.stringify(why));
   }
+});
+
+test("observation: a waiter on the serial path says why it runs alone, and gets no shadow decision", () => {
+  const alone = (extra, rows = ROWS) => {
+    const p = provider();
+    record(p, { pid: 100, pstart: S1, state: "running", queued_at: 30, running_at: 35, payload: 101, mode: "parallel", proto: 2, seat: 1, class: "light" });
+    record(p, { pid: 300, pstart: S3, state: "waiting", queued_at: 40, proto: 2, ...extra });
+    observerFile(p, sample({ shadow: { ...sample().shadow, pid: 300, pstart: S3 } }));
+    return readTests({ paths: p, processRows: () => rows, step: () => null, now: 1003 }).runs.find(r => r.pid === 300);
+  };
+  assert.equal(alone({ mode: "serial", class_reason: "no_arbiter", repo: "" }).alone, "no_repository");
+  assert.equal(alone({ mode: "serial", class_reason: "no_arbiter", repo: "shop" }).alone, "no_arbiter");
+  assert.equal(alone({ mode: "serial", class_reason: "one_slot", repo: "shop" }).alone, "one_slot");
+  assert.equal(alone({ mode: "serial", class_reason: "listing", repo: "shop" }).alone, "listing");
+  const noId = alone({ mode: "serial", class_reason: "no_repository", repo: "shop" });
+  assert.equal(noId.alone, "no_repository");
+  assert.equal(noId.repo, "shop", "the page tells an unusable repo id from a run outside Git by the repo name");
+  // what the page says, from the published run
+  assert.equal(aloneText(noId), "runs alone: repository identity unavailable");
+  assert.equal(aloneText(alone({ mode: "serial", class_reason: "no_arbiter", repo: "" })), "runs alone: not in a Git repository");
+  assert.equal(aloneText(alone({ mode: "serial", class_reason: "listing", repo: "shop" })), "runs alone: could not read the test queue");
+  assert.equal(aloneText(alone({ mode: "serial", class_reason: "<b>odd</b>", repo: "shop" })), "runs alone");
+  assert.equal(alone({ mode: "serial", class_reason: "<b>odd</b>", repo: "shop" }).alone, "", "an unknown reason is not published");
+  assert.equal("shadow" in alone({ mode: "serial", class_reason: "no_arbiter" }), false);
+  const parallel = alone({ mode: "parallel", repo: "shop" });
+  assert.equal("alone" in parallel, false);
+  assert.equal("shadow" in parallel, true, "a parallel head keeps its shadow decision");
+  assert.equal("alone" in alone({ mode: "serial", class_reason: "one_slot", proto: 1 }), false, "an older wrapper's record");
 });
 
 test("observation: a FIFO, a symlink or a file over 1 MiB is no usable observer, and nothing blocks", { skip: process.platform === "win32" }, () => {

@@ -405,7 +405,18 @@ const SHADOW_WAIT = {
   candidate_unmeasured: "this command has no measured budget", same_repo: "same repository as the running task",
   pressure: "memory pressure", swapout: "the machine is swapping out", cpu: "CPU", memory: "memory",
 };
-const SHADOW_TITLE = "An observation only: nothing is admitted. Whether these repositories may run together is not known.";
+const ALONE_WHY = {
+  no_repository: "not in a Git repository", no_arbiter: "parallel admission is off", one_slot: "one parallel slot",
+  slots: "one parallel slot", observer: "no usable observer", owner_file: "its seat could not be recorded",
+  listing: "could not read the test queue",
+};
+/** Why a waiter on the wrapper's serial path runs alone. no_repository with a repo name: inside Git, but the wrapper
+ *  could not compute the repository id. */
+export function aloneText(r) {
+  const why = r.alone === "no_repository" && r.repo ? "repository identity unavailable" : ALONE_WHY[r.alone];
+  return `runs alone${why ? `: ${why}` : ""}`;
+}
+const SHADOW_TITLE ="An observation only: nothing is admitted. Whether these repositories may run together is not known.";
 /** The resource line of a run: what it uses (running) or what it is expected to need (waiting). */
 function usageLine(r) {
   if (r.state === "running") {
@@ -422,7 +433,7 @@ function usageLine(r) {
   const need = !e ? "" : e.state === "measured" ? `≈ ${memText(e.mb)} · ${e.cores === null ? DASH : e.cores.toFixed(1)} cores · ${e.seconds === null ? DASH : clock(e.seconds)} (${e.n} runs)`
     : e.state === "overrun" ? "over its budget" : e.state === "unknown" ? DASH : "not measured yet";
   const sh = r.shadow;
-  const dec = !sh ? "" : `<span title="${esc(SHADOW_TITLE)}">${esc(sh.passed ? "resource checks passed (if both repos were eligible)" : `resource checks: waiting for ${SHADOW_WAIT[sh.reason] || sh.reason}`)}</span>`;
+  const dec = "alone" in r ? esc(aloneText(r)) : !sh ? "" : `<span title="${esc(SHADOW_TITLE)}">${esc(sh.passed ? "resource checks passed (if both repos were eligible)" : `resource checks: waiting for ${SHADOW_WAIT[sh.reason] || sh.reason}`)}</span>`;
   return [esc(need), r.stopped ? "stopped" : "", dec].filter(Boolean).join(" · ");
 }
 
