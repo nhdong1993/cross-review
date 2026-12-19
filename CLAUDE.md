@@ -76,7 +76,7 @@ skill-packs/cross-review/
 ├── shared/protocol/                  ← core.md, apply-rebut.md, cross-analysis.md (inlined at install)
 ├── scripts/
 │   ├── review-runner.js               ← runner CLI (stdlib only)
-│   ├── mcp-server.js                 ← MCP stdio server: review_begin/wait/reply/end
+│   ├── mcp-server.js                 ← MCP stdio server: review_begin/wait/reply/end, review_stats
 │   ├── build-prompts.js              ← compiles 3-layer reviewer prompts (stdlib only)
 │   └── lib/                          ← parse.js, review-core.js (the four verbs), config.js (review and plan settings), plans.js (plans and the `plans` command), command.js (find and start a CLI without a shell), reviewers/ (one adapter per reviewer CLI)
 │       └── dashboard/                ← server.js (node:http, SSE), scan.js, model.js, follow.js, avatars.js, discovery.js, ui/ (static page, no build)
@@ -192,6 +192,13 @@ Besides the prompts and outputs, a session keeps what the dashboard needs to ret
 - `skill-packs/` is the single source of truth for templates, runtime and prompts.
 
 ## Breaking Changes
+
+### unreleased: `review_stats`, statistics and open sessions for agents
+- **New MCP tool** `review_stats` (read-only): `{group_by?: skill|reviewer|model|effort|caller|workspace|state|day, days?, workspace?, skill?}` over `~/.cross-review/history` (`historyStats` in `lib/history.js`), every repository unless filtered. It returns `source` (`archived-sessions`), `filter` (a `workspace` with its links followed, as sessions record it), `first_day`/`last_day`, `total` and every group with `sessions`, the four states, `avg_rounds`, `issues` (raised) and `reviewer_hours`; never a title, id or history key. A missing value groups as `unknown`; days are the machine's local days.
+- **What it counts**: the latest close of each session that was archived. A session never closed is missing, a reopened one keeps its previous result; what runs now is in `active`, outside the counts.
+- **Open sessions** (`lib/active.js`): `active` is what the dashboard puts In progress (`classify`, same one-hour window) less the ended ones: `{state, skill, reviewer, caller, workspace, round, minutes}`. It looks in the archive's workspaces, the `workspace` argument and every git worktree of those repositories (read from `.git`, git is not run); a repository with no archived session is seen only when `workspace` names it. `active_unread` counts folders, git files or sessions that exist but cannot be read. `days` and `group_by` do not touch `active`.
+- **Strict input**: an unknown argument is an error (except `__proto__`, which the MCP SDK drops first), so a misspelled filter never counts every repository. No archive folder is zero sessions; one that cannot be read is an error.
+- **Update**: install again, so Codex gets the tool pre-approved (`MCP_TOOLS`), then start a new client session.
 
 ### unreleased: Claude CLI reviewer (`claude-cli`)
 - **Reviewer** `claude-cli` ("Claude CLI", chip `CL`) joins `codex`, `claude`, `agy` and `grok`, for reviews and for `delegate-impl` (`review_begin`/`delegate_begin`/`--reviewer`, `reviewer` and `reviewers["claude-cli"]` in the settings files, the dashboard's Settings). It is the `claude` adapter (`export * from "./claude.js"`: same command line, log reader, process match, models and fixed efforts) with another account: the OAuth token the terminal `claude` uses, read from the macOS Keychain (`security find-generic-password -s claude-oauth-token -a <OS user> -w`, 10 s) at every turn and passed as `CLAUDE_CODE_OAUTH_TOKEN`. A process the Claude Code app starts has no such token, so `claude` reviews from the app run on its `/login`; `claude` is unchanged.

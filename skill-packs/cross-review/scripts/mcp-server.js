@@ -2,21 +2,28 @@
 // MCP stdio server exposing the session verbs as typed tools:
 // review_begin, review_wait, review_reply, review_end (a second model reviews; nothing is edited)
 // and delegate_begin, delegate_reply (a second CLI implements; it edits the working directory).
-// wait and end are shared: they only poll and stop.
+// wait and end are shared: they only poll and stop. review_stats counts the archived sessions
+// and lists the open ones.
 //
 // Session state lives on disk under <working_dir>/.cross-review/sessions/ and the reviewer runs
 // detached, so a review survives this server exiting; call review_wait again with the
 // same session_dir to continue.
 
+import fs from "node:fs";
+import path from "node:path";
+
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
+import { activeSessions } from "./lib/active.js";
+import { STATS_GROUPS, historyDir, historyStats, loadHistory } from "./lib/history.js";
 import {
   IMPLEMENT_SKILL_NAMES,
   REVIEW_SKILL_NAMES,
   beginSession,
   endSession,
+  isAlive,
   replySession,
   waitSession,
 } from "./lib/review-core.js";
@@ -70,6 +77,29 @@ function callerInfo(server) {
   if (typeof info.title === "string" && info.title) caller.title = info.title;
   if (typeof info.version === "string" && info.version) caller.version = info.version;
   return caller;
+}
+
+/** The archive's records; none when there is no archive yet. */
+function archivedSessions() {
+  const dir = historyDir();
+  try {
+    // loadHistory skips each file it cannot read: a folder it cannot read through would count as empty
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.X_OK);
+    return loadHistory(dir);
+  } catch (e) {
+    if (e.code === "ENOENT") return [];
+    throw e;
+  }
+}
+
+/** The folder as begin records it (links followed); as given once it is gone. A path with a NUL throws. */
+function recordedPath(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch (e) {
+    if (e.code === "ENOENT" || e.code === "ENOTDIR") return dir;
+    throw e;
+  }
 }
 
 function createServer() {
@@ -132,6 +162,23 @@ function createServer() {
       outcome: z.enum(["consensus", "stalemate"]).optional(),
     },
   }, tool(a => endSession(a.session_dir, { outcome: a.outcome })));
+
+  server.registerTool("review_stats", {
+    title: "Review statistics and open sessions",
+    annotations: ANNOTATIONS,
+    description: "Count the review and delegate sessions archived on this machine, over every repository: sessions, results (approve includes a delegate's DONE), average rounds, issues raised and reviewer hours, in total and per group. It reads the summary of each session's latest close: a session never closed is missing, and a reopened one keeps its previous result, so the counts are not live status. `active` lists the sessions open right now (running: the reviewer works; waiting: the agent's turn; stopped: cut off, resumable), with minutes in that state; they are not in the counts and `days` does not apply. It covers the repositories the archive names and their git worktrees: pass workspace to look in a new one. active_unread above 0 means some folders could not be read. Days are this machine's local days; a missing value is the group \"unknown\".",
+    // strict: a misspelled filter must not quietly count every repository
+    inputSchema: z.strictObject({
+      group_by: z.enum(STATS_GROUPS).optional().describe("Default skill. workspace counts a worktree inside a repository as that repository."),
+      days: z.number().int().positive().optional().describe("Only sessions closed in the last N x 24 hours"),
+      workspace: z.string().refine(path.isAbsolute, "must be an absolute path").optional().describe("Absolute folder: only sessions run in it or below it"),
+      skill: z.enum([...SKILLS, DELEGATE_SKILL]).optional(),
+    }),
+  }, tool((a) => {
+    const records = archivedSessions();
+    const only = { workspace: a.workspace && recordedPath(a.workspace), skill: a.skill };
+    return { ...historyStats(records, { groupBy: a.group_by, days: a.days, ...only }), ...activeSessions(records, { ...only, isAlive }) };
+  }));
 
   // delegate_*: the implementation side. These make the chosen CLI edit files in working_dir, so
   // they are not read-only and Claude Code plan mode must refuse them.

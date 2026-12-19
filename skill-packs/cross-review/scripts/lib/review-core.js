@@ -429,7 +429,7 @@ export function computeNext(pollJson, state = {}) {
   return { next: "stopped", next_reason: (pollJson && (pollJson.failure_reason || status)) || "unknown" };
 }
 
-function isAlive(pid) {
+export function isAlive(pid) {
   if (!pid) return false;
   try {
     process.kill(pid, 0);

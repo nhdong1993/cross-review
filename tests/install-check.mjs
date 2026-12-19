@@ -33,7 +33,7 @@ const LEGACY_SKILLS = [
 // Skills this pack dropped; an install of them (this pack's runner path) must be gone
 const RETIRED_SKILLS = ["review-commit"];
 // sorted: the inventory check compares against the sorted tool names the server lists
-const TOOLS = ["delegate_begin", "delegate_reply", "review_begin", "review_end", "review_reply", "review_wait"];
+const TOOLS = ["delegate_begin", "delegate_reply", "review_begin", "review_end", "review_reply", "review_stats", "review_wait"];
 
 const claudeRoot = path.join(home, ".claude", "skills");
 const agentsRoot = path.join(home, ".agents", "skills");
@@ -309,7 +309,7 @@ if (IS_WIN) {
   }
 }
 
-// The installed MCP server starts and lists the four tools
+// The installed MCP server starts and lists its tools
 try {
   const sdk = path.join(runtime, "node_modules", "@modelcontextprotocol", "sdk", "dist", "esm", "client");
   const { Client } = await import(pathToFileURL(path.join(sdk, "index.js")).href);

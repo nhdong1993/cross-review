@@ -100,3 +100,76 @@ export function loadHistory(dir = historyDir()) {
   }
   return records;
 }
+
+const pad = n => String(n).padStart(2, "0");
+/** Epoch seconds as a calendar day of this machine's zone; null for none, or one no Date can hold. */
+function localDay(t) {
+  const d = new Date(t === null ? NaN : t * 1000);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// A worktree kept inside its repository; one kept elsewhere does not name its repository in its path
+// (a backslash separates folders on Windows only; elsewhere it may be part of a name)
+const IN_REPO_WORKTREE = path.sep === "\\"
+  ? /[\\/](?:\.claude[\\/]worktrees|\.worktrees)[\\/][^\\/]+$/
+  : /\/(?:\.claude\/worktrees|\.worktrees)\/[^/]+$/;
+
+/** The repository of an in-repo worktree, else the folder itself; a drive or share root stays whole. */
+export function repositoryOf(ws) {
+  return ws.slice(0, Math.max(ws.replace(IN_REPO_WORKTREE, "").length, path.parse(ws).root.length));
+}
+
+const GROUP_KEY = {
+  skill: r => r.skill,
+  reviewer: r => r.reviewer,
+  model: r => r.model,
+  effort: r => r.effort,
+  caller: r => r.caller?.name,
+  workspace: r => repositoryOf(r.workspace),
+  state: r => r.state,
+  day: r => localDay(r.endedAt),
+};
+export const STATS_GROUPS = Object.keys(GROUP_KEY);
+
+// scaled before the division: 522 s is 0.145 h, which a rounded quotient would give as 0.14
+const ratio2 = (n, d) => Math.round((n * 100) / d) / 100;
+
+function tally(records) {
+  const sum = f => records.reduce((t, r) => t + f(r), 0);
+  return {
+    sessions: records.length,
+    ...Object.fromEntries([...STATES].map(s => [s, sum(r => (r.state === s ? 1 : 0))])),
+    avg_rounds: records.length ? ratio2(sum(r => r.rounds), records.length) : null,
+    issues: sum(r => r.issueCount),
+    reviewer_hours: ratio2(sum(r => r.reviewerSeconds), 3600),
+  };
+}
+
+/** `dir` is `base` or below it, by path alone. */
+export function isWithin(base, dir) {
+  const rel = path.relative(base, dir);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** Counts over loadHistory()'s records: the ones the filters keep, in total and per group. No title or id. */
+export function historyStats(records, { groupBy = "skill", days = null, workspace = null, skill = null, now = Math.floor(Date.now() / 1000) } = {}) {
+  const kept = records.filter(r => (days === null || (r.endedAt !== null && r.endedAt >= now - days * 86400 && r.endedAt <= now))
+    && (workspace === null || isWithin(workspace, r.workspace))
+    && (skill === null || r.skill === skill));
+  const groups = Map.groupBy(kept, r => GROUP_KEY[groupBy](r) ?? "unknown");
+  const list = [...groups].map(([key, rs]) => ({ key, ...tally(rs) }));
+  const byKey = (a, b) => (a.key < b.key ? -1 : 1);
+  if (groupBy === "day") list.sort((a, b) => (a.key === "unknown") - (b.key === "unknown") || byKey(b, a));
+  else list.sort((a, b) => b.sessions - a.sessions || byKey(a, b));
+  const ended = kept.map(r => localDay(r.endedAt)).filter(Boolean).sort();
+  return {
+    source: "archived-sessions",
+    group_by: groupBy,
+    filter: { days, workspace, skill },
+    first_day: ended[0] ?? null,
+    last_day: ended.at(-1) ?? null,
+    total: tally(kept),
+    groups: list,
+  };
+}

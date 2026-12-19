@@ -63,7 +63,7 @@ const LEGACY_MCP_NAME = 'codex-review';
 const RETIRED_SKILLS = ['review-commit'];
 
 const MCP_NAME = PACK;
-const MCP_TOOLS = ['review_begin', 'review_wait', 'review_reply', 'review_end', 'delegate_begin', 'delegate_reply'];
+const MCP_TOOLS = ['review_begin', 'review_wait', 'review_reply', 'review_end', 'review_stats', 'delegate_begin', 'delegate_reply'];
 // Seconds review_wait blocks by default: few calls per review, each under the 5-minute prompt
 // cache TTL. Codex allows 60 s per MCP tool call unless the server sets tool_timeout_sec.
 const WAIT_DEFAULT_S = 270;
