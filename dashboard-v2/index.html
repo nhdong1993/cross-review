@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>cross-review v2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/png" href="avatars/codex.png">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="top"><div class="wrap">
+  <img class="logo" src="avatars/codex.png" alt=""><span class="name">cross-review</span>
+  <span class="modes"><button type="button" class="btn" data-view="v2" aria-pressed="true">v2</button><button type="button" class="btn" data-view="v1" aria-pressed="false" title="The same reviews as dashboard v1 shows them, read only">v1</button></span>
+  <span class="status" id="status" role="status"></span>
+  <span class="where" id="where"></span>
+  <button class="btn" id="theme" type="button">Dark</button>
+</div></div>
+
+<main class="wrap">
+  <header class="bar"><h1>Tasks</h1><span class="r" id="s-count"></span></header>
+  <div class="stage"><ul class="lanes" id="lanes"></ul><div class="note" id="note" role="status">Reading your sessions…</div></div>
+  <div class="deck">
+    <button class="btn play" id="play" type="button" disabled>Pause</button>
+    <button class="btn" id="live" type="button" hidden>Back to live</button>
+    <input type="range" id="scrub" min="0" max="1" step="any" value="0" aria-label="Moment shown" disabled>
+    <span class="clock" id="clock"></span>
+    <select id="speed" aria-label="Speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+    <div class="legend"><span><i class="t-task"></i>task</span><span><i class="t-finding"></i>open issue</span><span><i class="t-fixed"></i>fixed</span><span><i class="t-disputed"></i>disputed</span><span><i class="t-blocked"></i>blocked</span><span><i class="t-withdrawn"></i>withdrawn</span></div>
+  </div>
+  <section class="detail" id="detail" hidden>
+    <header class="bar"><h2 id="h-title"></h2><span class="r" id="h-meta"></span><span class="modes"><button type="button" class="btn" data-mode="table">Table</button><button type="button" class="btn" data-mode="thread">Thread (v1)</button></span></header>
+    <div id="v-table"><div class="mat" id="mat"></div><div class="cols"><div class="list" id="rows"></div><div class="list feed" id="feed"></div></div></div>
+    <iframe id="v-thread" title="The session as the shipped dashboard shows it" hidden></iframe>
+  </section>
+  <header class="bar"><h2>Past</h2><span class="r" id="p-count"></span><input type="search" id="find" placeholder="Search title or folder" aria-label="Search past sessions"></header>
+  <div class="pastlist" id="past"></div>
+</main>
+<iframe id="v1" title="The shipped dashboard" hidden></iframe>
+</body>
+</html>

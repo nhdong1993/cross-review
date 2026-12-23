@@ -1,0 +1,294 @@
+#!/usr/bin/env node
+// Dashboard v2, a page of its own next to the shipped dashboard: agents at a table, passing tasks and
+// issues to each other. It reads the same session files through the shipped dashboard's scanner and
+// model, and writes nothing: no settings, no discovery file, no history.
+//
+//   node dashboard-v2/server.mjs [--root <dir>] [--port <n>] [--no-open]
+//
+// Bound to 127.0.0.1 and guarded like the shipped one: a token per run (link → cookie) and a Host check.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { pipeline } from "node:stream";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+import { createListWatcher, openBrowser, startDashboard } from "../skill-packs/cross-review/scripts/lib/dashboard/server.js";
+import { SCAN_DEPTH, sessionsDir } from "../skill-packs/cross-review/scripts/lib/dashboard/scan.js";
+import { relay, sides } from "./relay.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const V1 = "../skill-packs/cross-review/scripts/lib/dashboard/ui"; // the shipped page, shown in a frame
+// browsers send a cookie to every port of 127.0.0.1: not the shipped dashboard's name (cr_token)
+const COOKIE = "cr2_token";
+const JUST_ENDED_S = 600; // long enough to see the result come back, then it is one of the past
+const RESCAN_MS = 10000;
+const BACKLOG_MAX = 8 * 1024 * 1024;
+// what the shipped session page asks for; anything else it asks (settings, updates) is not found, and it copes
+const V1_API = ["/api/session", "/api/activity", "/api/prompt", "/api/stream"];
+
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
+// the only files the server hands out
+const STATIC = new Map([["/", "index.html"], ...["app.js", "timeline.js", "app.css"].map(f => [`/${f}`, f]),
+  ["/icons.js", `${V1}/icons.js`], ["/v1/", `${V1}/index.html`], ["/v1/whole", `${V1}/index.html`], ["/v1/embed.css", "embed.css"],
+  ...fs.readdirSync(path.join(HERE, V1), { recursive: true }).filter(f => TYPES[path.extname(f)]).map(f => [`/v1/${f.split(path.sep).join("/")}`, `${V1}/${f}`]),
+  ...fs.readdirSync(path.join(HERE, "avatars")).filter(f => TYPES[path.extname(f)]).map(f => [`/avatars/${f}`, `avatars/${f}`])]);
+const HEADERS = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; img-src 'self' data:", "Referrer-Policy": "no-referrer" };
+
+/** The git folder a checkout shares with its worktrees; null when dir is not a checkout. */
+function commonGitDir(dir) {
+  const git = path.join(dir, ".git");
+  const line = f => fs.readFileSync(f, "utf8").trim();
+  try {
+    if (fs.statSync(git).isDirectory()) return git;
+    const own = path.resolve(dir, line(git).replace(/^gitdir: /, "")); // a worktree, or --separate-git-dir
+    const common = path.join(own, "commondir");
+    return fs.existsSync(common) ? path.resolve(own, line(common)) : own;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every checkout of the git repositories the scan covers. Agents work in worktrees, and those lie where
+ * the scan does not look: a hidden folder, or outside the root. Read from .git; git is not run.
+ */
+function checkouts(root) {
+  const ls = d => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
+  const gits = new Set();
+  const walk = (dir, depth) => {
+    const git = commonGitDir(dir);
+    if (git) gits.add(git);
+    if (depth < SCAN_DEPTH) for (const e of ls(dir)) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") walk(path.join(dir, e.name), depth + 1);
+  };
+  walk(root, 0);
+  return [...gits].flatMap(git => [...(path.basename(git) === ".git" ? [path.dirname(git)] : []), ...ls(path.join(git, "worktrees")).flatMap(e => {
+    const own = path.join(git, "worktrees", e.name);
+    try {
+      return [path.dirname(path.resolve(own, fs.readFileSync(path.join(own, "gitdir"), "utf8").trim()))];
+    } catch {
+      return [];
+    }
+  })]);
+}
+
+/**
+ * A session as v1's page can take it. The page puts what it gets into text as it is, so one damaged state.json would
+ * blank every row, or leave another session's facts standing: only what the model itself built (kept) stays an object.
+ */
+const flat = (o, ...kept) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v && typeof v === "object" && !kept.includes(k) ? null : v]));
+const plain = (s, ...kept) => ({ ...flat(s, "caller", ...kept), reviewer: typeof s.reviewer === "string" ? s.reviewer : "unknown" });
+/** v1's list, its sessions only: v2 has no page for plans or the test queue. */
+const sessionsOnly = ({ serverTime, ...list }) => ({ ...list, active: list.active.map(s => plain(s, "newIssues")), history: list.history.map(s => plain(s, "newIssues")), plans: [], tests: null });
+
+const LISTS = "event: sessions\n";
+/** The shipped session stream without its `sessions` events: the workspace's whole list, for tabs the frame hides. */
+export async function* withoutLists(stream) {
+  let rest = "", skip = false; // skip: inside a list, which is passed over as it comes, never kept
+  for await (const chunk of stream) {
+    rest += chunk;
+    for (;;) {
+      const end = rest.indexOf("\n\n");
+      if (skip && end < 0) { rest = rest.slice(-1); break; }
+      if (skip) { rest = rest.slice(end + 2); skip = false; continue; }
+      if (rest.startsWith(LISTS)) { skip = true; continue; }
+      if (end < 0) break;
+      yield rest.slice(0, end + 2);
+      rest = rest.slice(end + 2);
+    }
+  }
+}
+
+/** now, isAlive, tickMs and idleS are for tests. */
+export async function startV2({ root = process.cwd(), port = 0, now, isAlive, tickMs = 2000, idleS = 60 } = {}) {
+  const watcher = createListWatcher({ root, now, isAlive });
+  const token = crypto.randomBytes(32).toString("hex");
+  const tokenOk = x => typeof x === "string" && Buffer.byteLength(x) === token.length && crypto.timingSafeEqual(Buffer.from(x), Buffer.from(token));
+  const cookieOk = req => String(req.headers.cookie || "").split(";").some(p => {
+    const [k, v] = p.trim().split("=");
+    return k === COOKIE && tokenOk(v);
+  });
+
+  /** One session's handoffs, or null when it cannot be read. */
+  function session(dir, ws, id, wsName, listing = false) {
+    const parsed = dir && watcher.parsedFor(dir, listing);
+    if (!parsed) return null;
+    try {
+      return { key: `${ws}/${id}`, ws, ...relay(parsed, { now: watcher.now(), isAlive: watcher.isAlive, wsName }) };
+    } catch {
+      return null; // a session file this version cannot tell as a story
+    }
+  }
+
+  /** What the page shows: sessions on the table (in progress, or just ended), and the rest by name. */
+  let treesAt = -Infinity;
+  let names = new Map(); // folder key → the name the list last gave it, which tells it from gone ones too
+  const nameOf = ws => names.get(ws) || watcher.wsName(ws);
+  function board() {
+    if (performance.now() - treesAt > RESCAN_MS) {
+      for (const dir of checkouts(watcher.root)) try { watcher.addWorkspace(dir); } catch {} // gone, or without reviews
+      treesAt = performance.now();
+    }
+    const list = watcher.snapshot({ maxScanAgeMs: RESCAN_MS });
+    names = new Map(list.workspaces.map(w => [w.ws, w.name]));
+    const t = watcher.now();
+    // an approval counts from its own time: the caller records the end (endedAt) only later, or never
+    const recent = s => s.group === "active" || t - (s.endedAt || s.since || 0) <= JUST_ENDED_S;
+    const open = [...list.active, ...list.history].filter(s => !s.archived); // an archived summary has no story left
+    const folders = watcher.workspaceMap();
+    // ids come from the list just read, so their folders need no second look-up
+    const live = open.filter(recent).map(s => session(path.join(sessionsDir(folders.get(s.ws)), s.id), s.ws, s.id, s.wsName, true)).filter(Boolean);
+    const past = open.filter(s => !recent(s)).flatMap(s => {
+      try {
+        return [{
+          key: `${s.ws}/${s.id}`, ws: s.ws, id: s.id, title: s.title, wsName: s.wsName, skill: s.skill, label: s.label,
+          good: s.state === "approve" || s.state === "consensus", at: s.endedAt || s.since || s.createdAt, rounds: s.rounds, issues: s.issueCount, outcome: s.issues, ...sides(s),
+        }];
+      } catch {
+        return []; // one damaged session does not hide the others
+      }
+    });
+    return { live, past, list };
+  }
+
+  // one build per tick for every open page, and none while nobody looks
+  const pages = new Map(); // how to write to it → the events it asked for
+  let timer = null;
+  let last = { reading: "true" };
+  function tick(opening = []) {
+    let next;
+    try {
+      const { live, past, list } = board();
+      next = { reading: "true", past: JSON.stringify({ past, root: list.rootDisplay }), live: JSON.stringify(live) };
+      if ([opening, ...pages.values()].some(names => names.includes("sessions"))) next.sessions = JSON.stringify(sessionsOnly(list));
+    } catch {
+      next = { ...last, reading: "false" }; // the pages say so and keep what they have; the next tick reads again
+    }
+    for (const name of Object.keys(next)) if (next[name] !== last[name]) for (const [write, names] of pages) if (names.includes(name)) write(name, next[name]);
+    last = next;
+  }
+  function stream(res, names) {
+    res.writeHead(200, { ...HEADERS, "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store" });
+    // a tab that stopped reading is dropped, not queued for without end; it reconnects by itself
+    const write = (name, json) => (res.writableLength > BACKLOG_MAX ? res.destroy() : res.write(`event: ${name}\ndata: ${name === "sessions" ? `{"serverTime":${watcher.now()},${json.slice(1)}` : json}\n\n`));
+    tick(names);
+    for (const name of names) if (last[name]) write(name, last[name]);
+    pages.set(write, names);
+    timer ??= setInterval(tick, tickMs);
+    res.on("close", () => {
+      pages.delete(write);
+      if (!pages.size) { clearInterval(timer); timer = null; }
+    });
+  }
+
+  // The shipped dashboard, for one workspace each and only once its page is opened. It asks no reviewer for
+  // models and no registry for updates, writes no discovery file, and is reached through this server alone:
+  // its token never leaves, so its cookie cannot replace the one of a dashboard the person runs.
+  const shipped = new Map(); // workspace folder → the promise of its dashboard
+  function dashboardFor(abs) {
+    if (!shipped.has(abs)) {
+      const p = startDashboard({ root: abs, port: 0, idleExitSeconds: idleS, discoveryFile: null, catalogs: {}, latestVersion: () => new Promise(() => {}), testRuns: () => null, now, isAlive });
+      const forget = () => { if (shipped.get(abs) === p) shipped.delete(abs); };
+      shipped.set(abs, p);
+      p.then(d => d.closed).then(forget, forget); // nobody looked for a while: the next look starts another
+    }
+    return shipped.get(abs);
+  }
+  let stopping = false;
+  async function v1(res, url, again = false) {
+    if (stopping) return void res.destroy();
+    const abs = watcher.workspacePath(url.searchParams.get("ws"));
+    if (!abs) return void res.writeHead(404, HEADERS).end();
+    const starting = dashboardFor(abs), d = await starting;
+    if (stopping || res.destroyed) return void res.destroy(); // nobody waits for it any more
+    // that dashboard knows its one folder as "."; the page gets the key and the name the list has for it
+    const ws = url.searchParams.get("ws");
+    const fitted = async function* (body) {
+      const s = JSON.parse((await body.toArray()).join(""));
+      yield JSON.stringify({ ...s, ws, wsName: nameOf(ws), facts: { ...plain(s.facts), sources: flat(s.facts.sources || {}) } });
+    };
+    const to = new URL(url);
+    to.searchParams.set("ws", ".");
+    const up = http.get({ host: "127.0.0.1", port: d.port, path: to.pathname + to.search, headers: { Authorization: `Bearer ${d.token}` } }, r => {
+      res.writeHead(r.statusCode, r.headers);
+      // either side gone ends the other, so the page knows it lost its stream and asks again
+      const events = String(r.headers["content-type"]).startsWith("text/event-stream");
+      const one = url.pathname === "/api/session" && r.statusCode === 200;
+      pipeline(...(events ? [r.setEncoding("utf8"), withoutLists, res] : one ? [r.setEncoding("utf8"), fitted, res] : [r, res]), () => {});
+    });
+    up.on("error", async () => {
+      if (again || res.headersSent || res.destroyed) return void res.destroy();
+      // it may have met one just closing: that one is gone in a moment, and another answers
+      await Promise.race([d.closed, sleep(500)]);
+      await setImmediate();
+      if (stopping || res.destroyed || shipped.get(abs) === starting) return void res.destroy();
+      v1(res, url, true).catch(() => res.destroy());
+    });
+    res.on("close", () => up.destroy());
+  }
+
+  let hosts = [];
+  const server = http.createServer((req, res) => {
+    const send = (status, body, type = "text/plain", extra = {}) => {
+      res.writeHead(status, { ...HEADERS, "Content-Type": `${type}${/^(text|application)/.test(type) ? "; charset=utf-8" : ""}`, "Cache-Control": "no-store", ...extra });
+      res.end(body);
+    };
+    try {
+      if (!hosts.includes(req.headers.host)) return send(403, "Forbidden host.\n");
+      if (req.method !== "GET") return send(405, "Method not allowed.\n");
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname === "/" && tokenOk(url.searchParams.get("t"))) return send(303, "", "text/plain", { Location: "/", "Set-Cookie": `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/` });
+      if (!cookieOk(req)) return send(401, "Open the dashboard from the link printed in the terminal.\n");
+      if (STATIC.has(url.pathname)) {
+        const file = STATIC.get(url.pathname), body = fs.readFileSync(path.join(HERE, file));
+        const whole = url.pathname === "/v1/whole"; // its list too, not one session under v2's own title
+        return send(200, whole || url.pathname === "/v1/" ? String(body).replace("<html", whole ? '<html class="whole"' : "<html").replace("</head>", '<link rel="stylesheet" href="embed.css">\n</head>') : body, TYPES[path.extname(file)]);
+      }
+      if (url.pathname === "/board/stream") return stream(res, ["reading", "past", "live"]);
+      if (url.pathname === "/api/stream" && url.searchParams.get("view") === "list") return stream(res, ["sessions"]);
+      if (V1_API.includes(url.pathname) && (url.pathname !== "/api/stream" || url.searchParams.get("view") === "session")) return void v1(res, url).catch(() => (res.headersSent ? res.destroy() : send(500, "Internal error.\n")));
+      if (url.pathname === "/board/session") {
+        const ws = url.searchParams.get("ws");
+        const id = url.searchParams.get("id");
+        const s = session(watcher.resolve(ws, id), ws, id, nameOf(ws));
+        return s ? send(200, JSON.stringify(s), "application/json") : send(404, "No such session.\n");
+      }
+      return send(404, "Not found.\n");
+    } catch {
+      return res.headersSent ? res.end() : send(500, "Internal error.\n");
+    }
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(port, "127.0.0.1", resolve));
+  const at = server.address().port;
+  hosts = [`127.0.0.1:${at}`, `localhost:${at}`];
+  return {
+    url: `http://127.0.0.1:${at}/?t=${token}`, port: at, token, shipped,
+    close: () => (stopping = true, Promise.allSettled([...shipped.values()].map(p => p.then(x => x.close())))).then(() => new Promise(resolve => {
+      clearInterval(timer);
+      watcher.close();
+      server.close(resolve);
+      server.closeAllConnections();
+    })),
+  };
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const opts = { open: true };
+  const usage = why => { console.error(`dashboard-v2: ${why}\nUsage: node dashboard-v2/server.mjs [--root <dir>] [--port <n>] [--no-open]`); process.exit(1); };
+  while (args.length) {
+    const a = args.shift();
+    if (a === "--root") opts.root = args.shift() ?? usage("--root needs a folder");
+    else if (a === "--port") opts.port = Number(args.shift());
+    else if (a === "--no-open") opts.open = false;
+    else usage(`unknown argument ${a}`);
+  }
+  if (opts.root && !fs.statSync(opts.root, { throwIfNoEntry: false })?.isDirectory()) usage(`--root is not a folder: ${opts.root}`);
+  if (opts.port !== undefined && !(Number.isInteger(opts.port) && opts.port >= 0 && opts.port <= 65535)) usage("--port must be a port number");
+  const d = await startV2(opts).catch(e => usage(e.message));
+  console.log(`cross-review dashboard v2: ${d.url}`);
+  if (opts.open) openBrowser(d.url);
+  for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => d.close().then(() => process.exit(0)));
+}

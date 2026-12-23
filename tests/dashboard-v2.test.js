@@ -1,0 +1,438 @@
+// Dashboard v2 (dashboard-v2/): sessions told as handoffs, the replay clock, and its read-only server.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+
+import { clip, firstLine, relay, sides } from "../dashboard-v2/relay.mjs";
+import { startV2, withoutLists } from "../dashboard-v2/server.mjs";
+import { buildTimeline, fateOf, realAt, stateAt } from "../dashboard-v2/timeline.js";
+import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
+import { buildFixture, buildPlans, buildReviewerFixture, writeSession } from "./helpers/dashboard-fixture.js";
+
+const NOW = 1_797_000_000;
+const LIVE = 4242;
+const isAlive = pid => pid === LIVE;
+const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+let tmp, root, fx;
+
+before(() => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dash-v2-")));
+  process.env.HOME = process.env.USERPROFILE = path.join(tmp, "home");
+  root = path.join(tmp, "projects");
+  fs.mkdirSync(process.env.HOME);
+  fx = buildFixture(root, { now: NOW, livePid: LIVE });
+  buildReviewerFixture(root, { now: NOW });
+});
+after(() => {
+  for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const tell = dir => relay(readSession(dir), { now: NOW, isAlive });
+const words = slips => Object.fromEntries(Object.entries(slips || {}).map(([id, [, word]]) => [id, word]));
+
+/** Every slip leaves from the desk it lies on; returns the state after the last handoff. */
+function follow(r) {
+  const tl = buildTimeline([{ ...r, key: "k" }]);
+  for (const e of tl.evs) {
+    const held = stateAt(tl, e.v - 1e-6).sessions.k.slips;
+    for (const id of Object.keys(e.go)) if (id !== "M" && held[id]) assert.equal(held[id].holder, e.from, `${r.id}: ${id} at "${e.text}"`);
+    for (const id of Object.keys(e.settle || {})) assert.ok(held[id] && !held[id].closed, `${r.id}: settles ${id}, which is there and open`);
+  }
+  return stateAt(tl, tl.end).sessions.k;
+}
+
+test("a review as handoffs: raised, fixed and disputed, verified and withdrawn, approved, returned", () => {
+  const r = tell(fx.sessions.approved);
+  assert.deepEqual(r.events.map(e => [e.from, e.to, words(e.go), words(e.settle), e.text]), [
+    ["you", "claude", { Q: "asked" }, {}, "asked for this"],
+    ["claude", "codex", { T: "handed over" }, {}, "asked for a review"],
+    ["codex", "claude", { 1: "raised", 2: "raised" }, {}, "raised 2 issues"],
+    ["claude", "codex", { 1: "fixed", 2: "disputed" }, {}, "fixed 1 issue, disputed 1"],
+    ["codex", "claude", { 3: "raised" }, { 1: "verified", 2: "withdrawn" }, "verified 1, withdrew 1, raised 1 new"],
+    ["claude", "codex", { 3: "fixed" }, {}, "fixed 1 issue"],
+    ["codex", "claude", { T: "approved" }, { 3: "verified" }, "approved: verified 1"],
+    ["claude", "you", { Q: "returned" }, {}, "returned the result"],
+  ]);
+  assert.equal(r.events.at(-1).end, "approved");
+  assert.equal(r.items[1].where, "scripts/lib/config.js:41");
+  const end = follow(r);
+  assert.ok(Object.values(end.slips).every(x => x.closed), "nothing is left open");
+});
+
+test("a running round is still with the reviewer; its activity has real times", () => {
+  const r = tell(fx.sessions.running);
+  const last = r.events.at(-1);
+  assert.deepEqual([last.from, last.to, words(last.go), last.end], ["claude", "codex", { 3: "fixed" }, undefined]);
+  assert.equal(follow(r).turn, "codex");
+  assert.ok(r.acts.length > 3 && r.acts.every(([t], i) => t > NOW - 2000 && (!i || t >= r.acts[i - 1][0])));
+});
+
+test("a stopped round gives the slips back unchecked; a stalemate goes to you", () => {
+  const stopped = tell(fx.sessions.stopped);
+  assert.deepEqual(words(stopped.events.at(-1).go), { 3: "not checked" });
+  const slip = follow(stopped).slips[3];
+  assert.deepEqual([slip.holder, slip.tone, slip.closed], [stopped.caller.id, "fixed", null], "it keeps the colour of the fix nobody checked");
+  const stale = tell(fx.sessions.stalemate);
+  assert.deepEqual([stale.events.at(-1).to, stale.events.at(-1).go], ["you", { Q: ["blocked", "yours to decide"] }]);
+});
+
+test("every kind of stored session keeps its slips where they lie", () => {
+  for (const dir of Object.values(fx.sessions)) follow(tell(dir));
+});
+
+test("a round without a verdict hands the open issues back, an unanswered issue travels too, the caller's consensus settles the rest", () => {
+  const issue = n => `### ISSUE-${n}: Gap ${n}\n- Category: correctness\n- Severity: low\n- Location: a.js:${n}\n- Problem: Invented.\n`;
+  const sess = path.join(tmp, "edge", ".cross-review", "sessions");
+  const round = (i, review) => ({ status: "completed", started: NOW - 3000 + i * 300, elapsed: 60, review });
+  const silent = tell(writeSession(sess, "review-impl-20261201-001", {
+    skill: "review-impl", mode: "working-tree", created: NOW - 3000,
+    inputs: ["## USER_REQUEST\nInvented.\n", "## FIXED_ITEMS\nISSUE-1: Gap 1 — fixed in a.js:1\n\n## DISPUTED_ITEMS\nNone\n", "## FIXED_ITEMS\nISSUE-2: Gap 2 — fixed in a.js:2\n\n## DISPUTED_ITEMS\nNone\n"],
+    rounds: [round(0, `${issue(1)}\n${issue(2)}\n### VERDICT\n- Status: REVISE\n- Reason: Two gaps.\n`), round(1, "I looked around."), round(2, "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n")],
+  }));
+  assert.deepEqual(silent.events.slice(3, 6).map(e => words(e.go)), [
+    { 1: "fixed", 2: "not answered" }, { 1: "not checked", 2: "not checked" }, { 1: "not answered", 2: "fixed" },
+  ]);
+  assert.ok(Object.values(follow(silent).slips).filter(x => x.word !== "asked").every(x => x.closed));
+
+  const debate = tell(writeSession(sess, "review-think-20261201-001", {
+    skill: "review-think", created: NOW - 3000, meta: "CONSENSUS", inputs: ["## QUESTION\nInvented?\n"], state: { ended_at: NOW - 2000, end_outcome: "finalized" },
+    rounds: [round(0, "### Position\nYes.\n\n### Suggested Status\nCONTINUE\n")],
+  }));
+  assert.deepEqual(words(debate.events.at(-1).settle), { T: "settled" });
+  assert.ok(Object.values(follow(debate).slips).every(x => x.closed));
+});
+
+test("a peer's verdict is advice: only the caller's end settles a debate, and DONE ends only a delegated task", () => {
+  const sess = path.join(tmp, "verdicts", ".cross-review", "sessions");
+  const issue = "### ISSUE-1: Gap\n- Category: correctness\n- Severity: low\n- Location: a.js:1\n- Problem: Invented.\n\n";
+  const one = (id, skill, review, more = {}) => tell(writeSession(sess, id, {
+    skill, created: NOW - 900, inputs: ["## QUESTION\nInvented?\n\n## USER_REQUEST\nInvented.\n\n## TASK\nInvented.\n"], rounds: [{ status: "completed", started: NOW - 900, elapsed: 60, review }], ...more,
+  }));
+  const says = s => `### Position\nYes.\n\n### Key Insights\n- One.\n\n### Suggested Status (advisory)\n- ${s}\n`;
+  const ended = { state: { ended_at: NOW - 100, end_outcome: "finalized" } };
+
+  const advice = one("review-think-20261202-001", "review-think", says("CONSENSUS"));
+  assert.deepEqual([advice.events.at(-1).text, words(advice.events.at(-1).go), advice.over], ["suggested consensus", { T: "answered" }, false]);
+  assert.equal(follow(advice).slips.T.closed, null);
+  const split = one("review-think-20261202-002", "review-think", says("CONSENSUS"), { ...ended, meta: "STALEMATE" });
+  assert.deepEqual(split.events.slice(-2).map(e => e.text), ["suggested consensus", "left the decision to you"]);
+
+  const done = one("review-impl-20261202-001", "review-impl", `${issue}### VERDICT\n- Status: DONE\n- Reason: Odd.\n`, { mode: "working-tree" });
+  assert.equal(done.events.at(-1).text, "raised 1 issue");
+  const task = one("delegate-impl-20261202-001", "delegate-impl", "### SUMMARY\nBuilt.\n\n### VERDICT\n- Status: DONE\n- Reason: Built.\n");
+  assert.deepEqual([task.events.at(-1).text, words(task.events.at(-1).go)], ["finished the task", { T: "done" }]);
+
+  const pr = one("review-pr-20261202-001", "review-pr", `${issue}### VERDICT\n- Status: CONTINUE\n- Reason: One.\n`, { ...ended, meta: "CONSENSUS" });
+  assert.deepEqual(words(pr.events.at(-1).settle), { 1: "settled", T: "settled" });
+  assert.ok(Object.values(follow(pr).slips).every(x => x.closed), "the task the reviewer still held is done too");
+});
+
+test("a session ended before any round settles nothing it never had", () => {
+  const dir = path.join(tmp, "zero", ".cross-review", "sessions", "review-impl-20261203-001");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "state.json"), JSON.stringify({ skill_name: "review-impl", round: 0, created_at: NOW - 60, ended_at: NOW - 50, reviewer: "codex" }));
+  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ verdict: "APPROVE" }));
+  const r = tell(dir);
+  assert.ok(r.events.every(e => !Object.keys(e.settle || {}).length));
+  follow(r);
+});
+
+test("a stopped review shows as stopped until a later round starts", () => {
+  const r = tell(fx.sessions.stopped);
+  assert.equal(follow(r).stopped, true);
+  const resumed = { ...r, events: [...r.events, { t: NOW, r: 4, from: r.caller.id, to: r.worker.id, go: {}, text: "answered" }] };
+  assert.equal(follow(resumed).stopped, false);
+});
+
+test("a long round never crowds out a short one's activity", () => {
+  const act = n => Array.from({ length: n }, (_, i) => ({ kind: "command", command: `echo ${i}`, exit: 0 }));
+  const sess = path.join(tmp, "acts", ".cross-review", "sessions");
+  for (const n of [149, 150, 151, 152, 400]) {
+    const r = tell(writeSession(sess, `review-impl-20261204-${n}`, {
+      skill: "review-impl", mode: "working-tree", created: NOW - 9000, inputs: ["## USER_REQUEST\nInvented.\n"],
+      rounds: [act(1), act(n)].map((acts, i) => ({ status: "completed", started: NOW - 9000 + i * 4000, elapsed: 3000, acts, review: "### VERDICT\n- Status: REVISE\n- Reason: More.\n" })),
+    }));
+    assert.ok(r.acts.some(a => a[0] < NOW - 5000), `round 1 keeps its line beside ${n}`);
+    assert.ok(r.acts.length <= 150);
+    assert.deepEqual(r.acts.slice(-3).map(a => a[1]), [n - 3, n - 2, n - 1].map(i => `Ran echo ${i}`), "the newest three are the real last three");
+  }
+});
+
+test("text is shown as it was written: a cut is marked, nothing else changes", () => {
+  for (const literal of ["Run `node --test \"tests/*.test.js\"`. Then stop.", "src/**/a.js and x**2, jobs[i](x)", "Keep `const empty = ``;`", "`printf 'a.  b'`"]) assert.equal(firstLine(literal), literal);
+  assert.equal(firstLine("Keep `` const x = `a` +\n`b`; `` here."), "Keep `` const x = `a` + …");
+  assert.equal(firstLine("\n  One line.\n"), "One line.");
+  assert.equal(firstLine(undefined), "");
+  assert.equal(clip(`${"x".repeat(109)}😀😀😀`), `${"x".repeat(109)}😀…`);
+  const r = tell(fx.sessions.approved);
+  assert.equal(r.title, "Review phase 2 of `dashboard-plan.md` before moving on.");
+  assert.equal(r.events[0].say, r.title);
+});
+
+test("what a live page learns later plays after what it has shown, in its own order", () => {
+  const s = (key, ...t) => ({ key, events: t.map(x => ({ t: x, from: "a", to: "b", go: {}, text: "" })) });
+  const late = new Set(["a#1", "b#1"]);
+  const { evs } = buildTimeline([s("a", 10, 40), s("b", 20, 30), s("c", 50)], k => (late.has(k) ? 1 : 0));
+  assert.deepEqual(evs.map(e => e.key), ["a#0", "b#0", "c#0", "b#1", "a#1"]);
+});
+
+test("seats: a CLI that calls itself gets a second one; unknown callers and odd names are safe", () => {
+  const { caller, worker } = sides({ caller: { name: "codex-mcp-client", title: "Codex" }, reviewer: "codex" });
+  assert.deepEqual([caller.id, worker.id, worker.twin], ["codex", "codex~2", "codex"]);
+  assert.equal(sides({ caller: null, reviewer: "grok" }).caller.id, "unknown");
+  const odd = sides({ caller: { name: "constructor", title: null }, reviewer: "toString" });
+  assert.deepEqual([odd.caller.id, odd.worker.id], ["other:constructor", "other:toString"]);
+  for (const reviewer of [42, "", " ", null, ["codex"], { toString: "bad" }]) {
+    assert.deepEqual(sides({ caller: { name: " ", title: "" }, reviewer }).worker, { id: "other:", name: "Unknown agent", chip: "?", face: "unknown" });
+  }
+});
+
+test("a session says which model and effort its reviewer runs at; one that names no model runs its CLI's default", () => {
+  const ran = s => { const { model, effort } = sides(s); return [model, effort]; };
+  assert.deepEqual(ran({ reviewer: "codex", model: "vip/gpt-6-astra", effort: "xhigh" }), ["vip/gpt-6-astra", "xhigh"]);
+  assert.deepEqual(ran({ caller: { name: "codex-mcp-client" }, reviewer: "codex", model: null, effort: null }), ["Codex default", ""]);
+  assert.deepEqual(ran({ reviewer: "agy", model: { odd: 1 }, effort: 7 }), ["Antigravity default", ""]); // a damaged state.json
+  const running = tell(fx.sessions.running);
+  assert.deepEqual([running.model, running.effort], ["Codex default", "xhigh"]);
+});
+
+test("agreeing on a finding does not settle it: what became of an issue is its last review word", () => {
+  const review = "### ISSUE-1: Empty header\n- Category: bug\n- Severity: high\n- Location: src/a.js:1\n- Problem: Invented.\n\n### Overall Assessment\n- Merge recommendation: request changes\n\n### VERDICT\n- Status: CONSENSUS\n- Reason: Agreed.\n";
+  const dir = writeSession(path.join(tmp, "agreed", ".cross-review", "sessions"), "review-pr-20261222-001", { skill: "review-pr", created: NOW - 900, meta: "CONSENSUS", inputs: ["PR_TITLE: Add export\n"], state: { ended_at: NOW - 100, end_outcome: "finalized" }, rounds: [{ status: "completed", started: NOW - 900, elapsed: 60, review }] });
+  const agreed = follow(tell(dir)).slips[1];
+  assert.deepEqual([fateOf(agreed), agreed.tone], [{ word: "raised", settled: false }, "finding"]);
+  const { slips } = follow(tell(fx.sessions.approved));
+  assert.deepEqual([1, 2, 3].map(n => fateOf(slips[n])), [{ word: "verified", settled: true }, { word: "withdrawn", settled: true }, { word: "verified", settled: true }]);
+});
+
+test("the clock: hours become seconds, handoffs keep their order and never leave before they land", () => {
+  const { evs, end, ...tl } = buildTimeline(["approved", "running"].map(k => ({ ...tell(fx.sessions[k]), key: k })));
+  assert.ok(end < 90, `replays in ${end}s`);
+  evs.forEach((e, i) => {
+    if (i) assert.ok(e.v >= evs[i - 1].v && e.t >= evs[i - 1].t);
+    const before = evs.slice(0, i).findLast(x => x.s === e.s);
+    if (before) assert.ok(e.v >= before.v + 1.8);
+  });
+  assert.equal(realAt({ evs, end, ...tl }, evs[3].v), evs[3].t);
+  assert.equal(realAt({ evs, end, ...tl }, end), evs.at(-1).t);
+  assert.deepEqual(buildTimeline([]).end, 0);
+});
+
+const get = (port, url, headers = {}, method = "GET") => new Promise((resolve, reject) => {
+  http.request({ host: "127.0.0.1", port, path: url, headers, method }, res => {
+    let body = "";
+    res.on("data", c => { body += c; if (/^event: (live|sessions)\ndata: .*\n\n/m.test(body)) { resolve({ status: res.statusCode, headers: res.headers, body }); res.destroy(); } });
+    res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body }));
+  }).on("error", reject).setTimeout(3000, function () { this.destroy(new Error(`no answer: ${url}`)); }).end();
+});
+const read = (body, name) => JSON.parse(body.match(new RegExp(`^event: ${name}\\ndata: (.*)$`, "m"))[1]);
+const tree = dir => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => {
+  const f = path.join(e.parentPath, e.name), s = fs.statSync(f);
+  return `${f}:${s.size}:${s.mtimeMs}`;
+}).sort();
+
+test("the server asks for its token, serves only its files and sessions, and writes nothing", async () => {
+  writeSession(path.join(root, "apps", "blueberry", "harbor-app", ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: NOW - 60, inputs: ["## USER_REQUEST\nSame name.\n"], state: { pid: LIVE }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
+  buildPlans(fx);
+  // a folder that shares its name only with one that is gone, known from the archive
+  writeSession(path.join(root, "app", "solo", ".cross-review", "sessions"), "review-impl-20261222-002", { skill: "review-impl", mode: "working-tree", created: NOW - 60, inputs: ["## USER_REQUEST\nHere.\n"], state: { pid: LIVE, model: { toString: "bad" }, reviewer: 42, settings_sources: { effort: { toString: "bad" } } }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
+  const archive = path.join(process.env.HOME, ".cross-review", "history"), key = "00000000-0000-4000-8000-000000000001";
+  fs.mkdirSync(archive, { recursive: true });
+  fs.writeFileSync(path.join(archive, `${key}.json`), JSON.stringify({ v: 1, history_key: key, id: "review-impl-20261015-901", skill: "review-impl", workspace: path.join(root, "old", "solo"), title: "Gone.", state: "approve", rounds: 2, issues: "1: 1 fixed", issueCount: 1, model: null, reviewer: "codex", reviewerSeconds: 90, createdAt: NOW - 9000, endedAt: NOW - 8900 }));
+  const files = tree(tmp);
+  const d = await startV2({ root, now: () => NOW, isAlive, tickMs: 50 });
+  try {
+    assert.equal((await get(d.port, "/")).status, 401);
+    assert.equal((await get(d.port, "/board/stream")).status, 401);
+    assert.equal((await get(d.port, "/?t=wrong")).status, 401);
+    const link = await get(d.port, `/?t=${d.token}`);
+    const Cookie = link.headers["set-cookie"][0].split(";")[0];
+    assert.deepEqual([link.status, link.headers.location, Cookie.split("=")[0]], [303, "/", "cr2_token"]);
+    assert.equal((await get(d.port, "/", { Cookie, Host: "evil.example" })).status, 403);
+    assert.match((await get(d.port, "/", { Cookie })).body, /id="lanes"/);
+    for (const url of ["/server.mjs", "/avatars/../server.mjs", "/avatars/%2e%2e/server.mjs"]) assert.equal((await get(d.port, url, { Cookie })).status, 404, url);
+
+    const { body } = await get(d.port, "/board/stream", { Cookie });
+    const live = read(body, "live"), { past } = read(body, "past");
+    assert.ok(live.some(s => s.id === "review-impl-20261015-002" && !s.over));
+    assert.ok(past.some(s => s.id === "review-impl-20261015-001") && !past.some(s => live.some(l => l.key === s.key)));
+
+    const told = past.find(s => s.id === "review-impl-20261015-001");
+    assert.deepEqual([told.model, told.effort, told.rounds, told.issues, told.outcome], ["Codex default", "high", 3, 3, "3: 2 fixed, 1 withdrawn"]);
+    const one = await get(d.port, "/board/session?ws=harbor-app&id=review-impl-20261015-001", { Cookie });
+    assert.equal(JSON.parse(one.body).events.length, 8);
+    assert.equal((await get(d.port, "/board/session?ws=harbor-app&id=../../x", { Cookie })).status, 404);
+    assert.equal((await get(d.port, "/board/session?ws=nowhere&id=review-impl-20261015-001", { Cookie })).status, 404);
+
+    // the shipped dashboard's session page, for the picked task: its own files and four of its reads, nothing else of it
+    const page = await get(d.port, "/v1/", { Cookie });
+    assert.match(page.body, /id="thread"/);
+    assert.match(page.body, /<link rel="stylesheet" href="embed.css">\n<\/head>/);
+    assert.equal((await get(d.port, "/v1/app.js", { Cookie })).body, fs.readFileSync(new URL("../skill-packs/cross-review/scripts/lib/dashboard/ui/app.js", import.meta.url), "utf8"));
+    const q = "ws=harbor-app&id=review-impl-20261015-001";
+    const shown = await get(d.port, `/api/session?${q}`, { Cookie });
+    assert.deepEqual([shown.status, JSON.parse(shown.body).id, shown.headers["set-cookie"]], [200, "review-impl-20261015-001", undefined]);
+    assert.ok(JSON.parse((await get(d.port, `/api/activity?${q}&round=1`, { Cookie })).body).items.length);
+    assert.equal((await get(d.port, `/api/session?${q}`)).status, 401);
+    // the whole of v1: the same page with its list, told by this server's own reader; no test queue, and nothing it could save
+    assert.match((await get(d.port, "/v1/whole", { Cookie })).body, /^<!doctype html>\n<html class="whole" lang="en">/);
+    assert.doesNotMatch(page.body, /class="whole"/);
+    const list = read((await get(d.port, "/api/stream?view=list", { Cookie })).body, "sessions");
+    assert.ok(list.active.some(s => s.ws === "harbor-app" && s.id === "review-impl-20261015-002") && list.history.some(s => s.id === "review-impl-20261015-001"));
+    assert.deepEqual([list.tests, list.plans, list.serverTime], [null, [], NOW]);
+    // folders of one name are told apart in the list, and on the session's page
+    const twin = "ws=apps%2Fblueberry%2Fharbor-app&id=review-impl-20261222-001";
+    const page2 = JSON.parse((await get(d.port, `/api/session?${twin}`, { Cookie })).body);
+    assert.deepEqual([page2.ws, page2.wsName, list.active.find(s => s.id === page2.id).wsName], ["apps/blueberry/harbor-app", "apps/blueberry/harbor-app", "apps/blueberry/harbor-app"]);
+    const solo = JSON.parse((await get(d.port, "/api/session?ws=app%2Fsolo&id=review-impl-20261222-002", { Cookie })).body);
+    assert.deepEqual([solo.wsName, list.active.find(s => s.ws === "app/solo").wsName, live.find(s => s.ws === "app/solo").wsName], ["app/solo", "app/solo", "app/solo"]);
+    // what a damaged state.json holds is left out of the session's facts too; what the model built stays
+    assert.deepEqual([solo.facts.reviewer, solo.facts.model, solo.facts.sources], ["unknown", null, { effort: null }]);
+    assert.equal(JSON.parse(shown.body).facts.caller.title, "Claude Code");
+    assert.equal((await get(d.port, "/api/stream?view=list")).status, 401);
+    assert.equal((await get(d.port, "/api/stream?view=other", { Cookie })).status, 404);
+    for (const url of ["/api/settings", "/api/reveal", "/api/workspaces", "/api/test-slot"]) assert.equal((await get(d.port, url, { Cookie }, "POST")).status, 405, url);
+    assert.equal((await get(d.port, "/api/session?ws=nowhere&id=review-impl-20261015-001", { Cookie })).status, 404);
+    for (const url of ["/api/settings", "/api/update", "/api/sessions", "/api/avatars", "/v1/../server.js", "/v1/%2e%2e/server.js"]) assert.equal((await get(d.port, url, { Cookie })).status, 404, url);
+  } finally {
+    await d.close();
+  }
+  assert.deepEqual(tree(tmp), files);
+});
+
+test("a review just approved stays on the table before its end is recorded; one damaged session takes nothing down", async () => {
+  const at = path.join(tmp, "fresh"), sess = path.join(at, "shop", ".cross-review", "sessions");
+  const round = started => [{ status: "completed", started, elapsed: 60, review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" }];
+  const put = (id, started, more = {}) => writeSession(sess, id, { skill: "review-impl", mode: "working-tree", created: started, inputs: ["## USER_REQUEST\nInvented.\n"], rounds: round(started), ...more });
+  put("review-impl-20261205-001", NOW - 200);
+  put("review-impl-20261205-002", NOW - 600 - 61);
+  put("review-impl-20261205-003", NOW - 90000, { state: { reviewer: { toString: "bad" }, model: { toString: "bad" }, effort: [{}] } });
+  const d = await startV2({ root: at, now: () => NOW, isAlive, tickMs: 50 });
+  try {
+    const { body } = await get(d.port, "/board/stream", { Cookie: `cr2_token=${d.token}` });
+    assert.deepEqual(read(body, "live").map(s => [s.id, s.label]), [["review-impl-20261205-001", "approved"]]);
+    assert.deepEqual(read(body, "past").past.map(s => s.id), ["review-impl-20261205-002", "review-impl-20261205-003"]);
+    // v1's page turns what a row holds into text as it is: only words, numbers and what the model built reach it
+    const { history } = read((await get(d.port, "/api/stream?view=list", { Cookie: `cr2_token=${d.token}` })).body, "sessions");
+    const bad = history.find(s => s.id === "review-impl-20261205-003");
+    assert.deepEqual([bad.reviewer, bad.model, bad.effort], ["unknown", null, null]);
+  } finally {
+    await d.close();
+  }
+});
+
+test("a review running in a git worktree is on the table, in a hidden folder or outside the root", async () => {
+  const at = path.join(tmp, "trees"), repo = path.join(at, "lab", "shop");
+  const trees = [path.join(repo, ".claude", "worktrees", "a"), path.join(tmp, "elsewhere", "b")];
+  const running = title => ({ skill: "review-impl", mode: "working-tree", created: NOW - 60, inputs: [`## USER_REQUEST\n${title}\n`], state: { pid: LIVE }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
+  trees.forEach((dir, i) => {
+    writeSession(path.join(dir, ".cross-review", "sessions"), "review-impl-20261222-001", running(`Tree ${i}.`));
+    const meta = path.join(repo, ".git", "worktrees", path.basename(dir));
+    fs.mkdirSync(meta, { recursive: true });
+    // git writes an absolute path, or a relative one with worktree.useRelativePaths
+    fs.writeFileSync(path.join(meta, "gitdir"), `${i ? path.relative(meta, path.join(dir, ".git")) : path.join(dir, ".git")}\n`);
+  });
+  // a removed worktree and one without reviews are no trouble
+  for (const [name, link] of [["gone", path.join(tmp, "nowhere", ".git")], ["plain", path.join(at, ".git")]]) {
+    fs.mkdirSync(path.join(repo, ".git", "worktrees", name));
+    fs.writeFileSync(path.join(repo, ".git", "worktrees", name, "gitdir"), `${link}\n`);
+  }
+  fs.mkdirSync(path.join(repo, ".git", "worktrees", "empty"));
+  const d = await startV2({ root: at, now: () => NOW, isAlive, tickMs: 50 });
+  try {
+    const Cookie = `cr2_token=${d.token}`;
+    // v1's list finds them too, asked first and alone; a session there keeps the folder's name the list gave it
+    const list = read((await get(d.port, "/api/stream?view=list", { Cookie })).body, "sessions").active;
+    assert.deepEqual(list.map(s => s.title).sort(), ["Tree 0.", "Tree 1."]);
+    const live = read((await get(d.port, "/board/stream", { Cookie })).body, "live");
+    assert.deepEqual(live.map(s => s.title).sort(), ["Tree 0.", "Tree 1."]);
+    // the root may be a worktree itself: .git is then a file, and its sisters are found all the same
+    fs.writeFileSync(path.join(trees[0], ".git"), `gitdir: ${path.join(repo, ".git", "worktrees", "a")}\n`);
+    fs.writeFileSync(path.join(repo, ".git", "worktrees", "a", "commondir"), "../..\n");
+    const inside = await startV2({ root: trees[0], now: () => NOW, isAlive, tickMs: 50 });
+    const seen = read((await get(inside.port, "/board/stream", { Cookie: `cr2_token=${inside.token}` }).finally(() => inside.close())).body, "live");
+    assert.deepEqual(seen.map(s => s.title).sort(), ["Tree 0.", "Tree 1."]);
+    // git init --separate-git-dir: the folder beside the git files is nobody's checkout
+    const store = path.join(tmp, "store"), apart = path.join(tmp, "apart");
+    fs.mkdirSync(path.join(store, "repo.git"), { recursive: true });
+    fs.mkdirSync(apart);
+    fs.writeFileSync(path.join(apart, ".git"), `gitdir: ${path.join(store, "repo.git")}\n`);
+    writeSession(path.join(store, ".cross-review", "sessions"), "review-impl-20261222-001", running("Unrelated."));
+    const alone = await startV2({ root: apart, now: () => NOW, isAlive, tickMs: 50 });
+    assert.deepEqual(read((await get(alone.port, "/board/stream", { Cookie: `cr2_token=${alone.token}` }).finally(() => alone.close())).body, "live"), []);
+    for (const s of live) assert.equal((await get(d.port, `/board/session?ws=${encodeURIComponent(s.ws)}&id=${s.id}`, { Cookie })).status, 200);
+  } finally {
+    await d.close();
+  }
+});
+
+test("the shipped session stream comes without the workspace's list, ends when its source does, and an idle dashboard is put away", async () => {
+  const d = await startV2({ root, now: () => NOW, isAlive, tickMs: 50, idleS: .3 });
+  const Cookie = `cr2_token=${d.token}`, q = "ws=harbor-app&id=review-impl-20261015-002";
+  const settle = async (ok, what) => { for (let i = 0; i < 60 && !ok(); i++) await new Promise(r => setTimeout(r, 50)); assert.ok(ok(), what); };
+  try {
+    let body = "", ended = false;
+    http.get({ host: "127.0.0.1", port: d.port, path: `/api/stream?view=session&${q}`, headers: { Cookie } }, res => {
+      res.on("data", c => { body += c; }).on("error", () => {}).on("close", () => { ended = true; });
+    });
+    await settle(() => /^event: snapshot$/m.test(body), "the stream starts");
+    await new Promise(r => setTimeout(r, 700)); // past the idle time: an open stream keeps its dashboard
+    assert.deepEqual([d.shipped.size, ended, /event: sessions/.test(body)], [1, false, false]);
+    // a session that is not there is said as the shipped server says it
+    const none = await get(d.port, "/api/stream?view=session&ws=harbor-app&id=review-impl-20261015-999", { Cookie });
+    assert.deepEqual([none.status, JSON.parse(none.body)], [404, { error: "no such session" }]);
+    // one lost connection fails alone: the dashboard that serves the stream stays, and stays known
+    const before = [...d.shipped.values()], inner = await before[0], real = http.get;
+    http.get = (o, ...more) => { const r = real(o, ...more); if (o.port === inner.port) r.destroy(new Error("reset")); return r; };
+    await assert.rejects(get(d.port, `/api/session?${q}`, { Cookie })).finally(() => { http.get = real; });
+    assert.deepEqual([[...d.shipped.values()][0] === before[0], d.shipped.size, ended], [true, 1, false]);
+    await inner.close();
+    await settle(() => ended, "the page's stream ends with its source");
+    // the next look starts another, and one nobody looks at goes away
+    assert.equal((await get(d.port, `/api/session?${q}`, { Cookie })).status, 200);
+    assert.equal(d.shipped.size, 1);
+    await settle(() => d.shipped.size === 0, "an idle dashboard is closed");
+  } finally {
+    await d.close();
+  }
+});
+
+test("lists are taken out of the stream wherever it is cut, and a long one costs its length once", async () => {
+  const keep = ["event: snapshot\ndata: {\"round\":1}\n\n", ": ping\n\n", "event: activity\ndata: \"đủ 😀\"\n\n"], list = "event: sessions\ndata: [1,2,3]\n\n";
+  const whole = list + keep[0] + list + list + keep[1] + keep[2] + list;
+  const out = async chunks => { let s = ""; for await (const c of withoutLists(chunks)) s += c; return s; };
+  for (let n = 0; n <= whole.length; n++) assert.equal(await out([whole.slice(0, n), whole.slice(n)]), keep.join(""));
+  assert.equal(await out([...whole]), keep.join(""));
+  const t0 = performance.now(), part = "x".repeat(65536);
+  assert.equal(await out(["event: sessions\ndata: ", ...Array(1024).fill(part), "\n\n", keep[0]]), keep[0]); // 64 MB
+  assert.ok(performance.now() - t0 < 1000, "in proportion to its length");
+});
+
+test("a lost request is not asked again for someone who left, nor once the server stops", async () => {
+  const q = "ws=harbor-app&id=review-impl-20261015-002", nap = ms => new Promise(r => setTimeout(r, ms)), real = http.get;
+  for (const leave of ["the page", "the server", null]) {
+    const d = await startV2({ root, now: () => NOW, isAlive, tickMs: 50 });
+    const Cookie = `cr2_token=${d.token}`;
+    try {
+      assert.equal((await get(d.port, `/api/session?${q}`, { Cookie })).status, 200);
+      const inner = await [...d.shipped.values()][0];
+      let asked = 0, status = null;
+      http.get = (o, ...more) => { const r = real(o, ...more); if (o.port !== d.port && ++asked === 1) r.destroy(new Error("reset")); return r; };
+      const req = real({ host: "127.0.0.1", port: d.port, path: `/api/session?${q}`, headers: { Cookie } }, r => { status = r.statusCode; r.resume(); }).on("error", () => {});
+      await nap(60);
+      assert.equal(asked, 1);
+      if (leave === "the page") { req.destroy(); await nap(60); }
+      if (leave === "the server") await d.close(); else await inner.close();
+      await nap(300);
+      // the third time everyone is still there: its dashboard had closed, and another answers
+      assert.deepEqual([asked, status, d.shipped.size], leave ? [1, null, 0] : [2, 200, 1], leave || "nobody left");
+    } finally {
+      http.get = real;
+      await d.close();
+    }
+  }
+});

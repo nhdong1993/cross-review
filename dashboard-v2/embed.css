@@ -1,0 +1,15 @@
+/* The shipped pages inside v2. Their header, footer and button that opens a folder belong to v1 alone; so do the title and
+   the way back when v2 shows one session under its own title. */
+:root { --head: 0px; --foot: 0px; }
+.top, footer, .facts > div:has(#reveal), :root:not(.whole) :is(.crumbs, #d-title) { display: none !important; }
+main.wrap { max-width: none; padding: 16px 20px; }
+.whole main.wrap { max-width: 1400px; padding: 14px 32px; }
+body { zoom: .8; } /* the size of the rest of v2 */
+/* v1 keeps two columns at any width; in a narrow pane they would lie on each other */
+@media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } aside { position: static; max-height: none; } .whole main.wrap { padding: 14px 16px; } }
+/* the list there keeps what fits: not what goes on now, nor rounds, issues and time, which the session's page says */
+@media (max-width: 760px) { .sessions :is(th, td):nth-child(4), .sessions:has(#history) :is(th, td):is(:nth-child(5), :nth-child(7)) { display: none; } }
+/* a long folder or model name takes no room from the search or the title */
+.filters { flex-wrap: wrap; } .filters select { max-width: 190px; } .filters input { min-width: 150px; }
+#d-ws { overflow-wrap: anywhere; }
+.sessions:has(#history) td:nth-child(6) { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
