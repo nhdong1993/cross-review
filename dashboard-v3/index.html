@@ -33,6 +33,11 @@
     <h1>Log <button type="button" id="all" data-open="#/">View all</button></h1>
     <div class="tabs" id="tabs"></div>
     <div class="log" id="log"></div>
+    <section class="peek" id="peek" aria-label="Thread" hidden>
+      <header><b id="peek-title"></b><button type="button" id="peek-full" data-open="">Full thread</button><button type="button" class="close" aria-label="Close the small card">×</button></header>
+      <div class="who" id="peek-who"></div>
+      <div class="feed" id="feed" tabindex="0" aria-label="What happened"></div>
+    </section>
   </aside>
 </main>
 <dialog id="popup" aria-label="Reviews"><button type="button" class="close" aria-label="Close">×</button></dialog>

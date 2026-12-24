@@ -54,17 +54,20 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .chip { display: inline-block; min-width: 22px; padding: 0 5px; border-radius: 9px; font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center; color: #fff; }
 .k-unknown { background: #67655f; } .k-claude { background: #b4552f; } .k-codex { background: #2a2925; box-shadow: 0 0 0 1px #77746b; } .k-agy { background: #3567d6; } .k-grok { background: #6b6862; } .k-claude-cli { background: #8a3b22; } .k-devin { background: #0f766e; }
 
-.session { display: flex; align-items: flex-start; gap: 11px; width: 324px; padding: 9px 12px 9px 10px; border-left: 3px solid var(--c); }
+.session { display: flex; align-items: flex-start; gap: 11px; width: var(--card); padding: 9px 12px 9px 10px; border-left: 3px solid var(--c); }
 .session:hover { background: var(--raise); } .session .dot { margin-top: 5px; } .session.past { border-style: dashed; border-left-style: solid; padding-block: 7px; } .session.past b { font-weight: 500; }
 .session.on { border-color: var(--pick); box-shadow: 0 0 0 1px var(--pick); }
 /* opens the thread; it lies under the dot */
 .thread { width: 26px; height: 26px; padding: 4px; border: 0; border-radius: 8px; background: none; color: var(--muted); } .thread:hover { background: var(--rule); color: var(--ink); } .thread svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
+/* the edge every reviewer card is dragged by */
+.grip { position: absolute; left: 0; top: 0; width: 8px; border-radius: 4px; cursor: ew-resize; touch-action: none; } .grip:hover, .sizing .grip { background: color-mix(in srgb, var(--pick) 45%, transparent); } .map.sizing { cursor: ew-resize; }
+.grip[tabindex="0"]::after { content: ""; position: absolute; inset: calc(50% - 10px) 1px; border-radius: 3px; background: var(--pick); }
 .now { flex: 1; min-width: 0; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; } .past .now { font-weight: 500; } .tally { flex: none; color: var(--soft); }
 progress { display: block; appearance: none; width: 100%; height: 4px; margin-top: 5px; border: 0; border-radius: 2px; overflow: hidden; background: var(--rule); } progress::-webkit-progress-bar { background: var(--rule); } progress::-webkit-progress-value { background: var(--green); } progress::-moz-progress-bar { background: var(--green); }
 .act { display: block; margin-top: 5px; font: 11px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted); } .act:empty { display: none; }
 /* who is at it: a turning ring and a glow behind the picture */
-.spin { display: none; } :is(.session.b-work, .acts) .spin { display: block; position: absolute; left: 6px; top: 5px; width: 42px; height: 42px; border-radius: 50%; background: conic-gradient(transparent 20%, var(--c)); box-shadow: 0 0 16px 1px color-mix(in srgb, var(--c) 60%, transparent); animation: orbit 1.4s linear infinite; }
-:is(.session.b-work, .acts) .face { animation: nod 1s ease-in-out infinite; }
+.spin { display: none; } :is(.session.b-work, .acts, .peek.b-work) .spin { display: block; position: absolute; left: 6px; top: 5px; width: 42px; height: 42px; border-radius: 50%; background: conic-gradient(transparent 20%, var(--c)); box-shadow: 0 0 16px 1px color-mix(in srgb, var(--c) 60%, transparent); animation: orbit 1.4s linear infinite; }
+:is(.session.b-work, .acts, .peek.b-work) .face { animation: nod 1s ease-in-out infinite; }
 @keyframes orbit { to { transform: rotate(1turn); } } @keyframes nod { 50% { transform: translateY(-1.5px) rotate(3deg); } }
 
 .group { width: 210px; padding: 9px; } .group.on { border-color: color-mix(in srgb, var(--pick) 55%, var(--rule)); }
@@ -74,7 +77,7 @@ progress { display: block; appearance: none; width: 100%; height: 4px; margin-to
 .you { width: 90px; border: 0; background: none; text-align: center; } .you .face { width: 64px; height: 64px; margin: 0 auto 6px; border: 3px solid var(--pick); box-shadow: 0 0 22px color-mix(in srgb, var(--pick) 30%, transparent); }
 .rest { width: max-content; padding: 5px 12px; color: var(--muted); border-style: dashed; font-size: 12px; } .rest:hover { color: var(--ink); }
 
-.issues { width: 280px; padding: 10px; border: 1.5px solid var(--pick); border-radius: 14px; background: color-mix(in srgb, var(--panel) 60%, transparent); } .issues p { margin: 4px; color: var(--muted); } .issues header button, aside h1 button { padding: 2px 8px; border: 1px solid var(--rule); border-radius: 7px; background: var(--raise); color: var(--soft); font-size: 12px; font-weight: 400; } .issues header button:hover, aside h1 button:hover { color: var(--ink); border-color: var(--muted); }
+.issues { width: 280px; padding: 10px; border: 1.5px solid var(--pick); border-radius: 14px; background: color-mix(in srgb, var(--panel) 60%, transparent); } .issues p { margin: 4px; color: var(--muted); } .issues header button, aside :is(h1, header) button { padding: 2px 8px; border: 1px solid var(--rule); border-radius: 7px; background: var(--raise); color: var(--soft); font-size: 12px; font-weight: 400; } .issues header button:hover, aside :is(h1, header) button:hover { color: var(--ink); border-color: var(--muted); }
 .issue { display: flex; align-items: flex-start; gap: 9px; padding: 7px 9px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); } .issue + .issue { margin-top: 6px; } .issue small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .issue.settled { border-style: dashed; padding-block: 5px; } .issue.settled b { font-weight: 500; color: var(--soft); } .issues > button { width: 100%; margin-top: 6px; padding: 5px; border: 0; border-radius: 8px; background: none; color: var(--muted); } .issues > button:hover { background: var(--raise); }
 .issues h3 { margin: 12px 4px 6px; font-size: 12px; } .ran { display: flex; gap: 8px; padding: 2px 4px; font-size: 11px; color: var(--muted); } .ran code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--soft); }
@@ -91,22 +94,33 @@ aside h1 { display: flex; align-items: center; justify-content: space-between; m
 .head { display: flex; align-items: center; gap: 7px; } .head time { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; } .head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c); }
 .entry .line { padding-left: 15px; } .entry .text { flex: 1; min-width: 0; color: var(--soft); } .text b { color: var(--ink); }
 
+/* one thread as it runs, at the lower end of the log: over nothing, and as a whole it scrolls when the window is low */
+.peek { flex: none; display: flex; flex-direction: column; height: min(50%, 340px); margin: 8px 10px 10px; border: 1.5px solid var(--pick); border-radius: 12px; background: var(--panel); overflow-y: auto; }
+.peek header { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; padding: 8px 10px 6px; background: var(--panel); } .peek header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .peek header button { flex: none; height: 24px; }
+.who { position: relative; flex: none; display: flex; align-items: center; gap: 11px; padding: 2px 10px 8px; } .peek .spin { left: 6px; top: -2px; }
+.feed { flex: 1 0 60px; height: 0; overflow-y: auto; padding: 4px 10px 8px; border-top: 1px solid var(--rule); font-size: 12px; color: var(--soft); } .feed:focus-visible { outline-offset: -2px; }
+.feed p { margin: 5px 0; overflow-wrap: anywhere; } .feed b { color: var(--ink); } .feed small { display: block; color: var(--muted); } .feed time { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; } .feed .did { margin: 2px 0 2px 8px; font: 11px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted); }
+
 /* the shipped pages over the map (popup.css gives them this look) */
 #popup { width: min(1240px, 94vw); height: 92dvh; max-width: none; max-height: none; padding: 0; border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); color: var(--ink); overflow: hidden; box-shadow: 0 24px 80px rgb(0 0 0 / .5); } body:has(#popup[open]) .pill { color: var(--muted); background: none; } #popup::backdrop { background: rgb(5 6 8 / .62); }
 #popup iframe { display: block; width: 100%; height: 100%; border: 0; }
 #popup .close { position: absolute; right: 18px; top: 8px; width: 32px; height: 32px; padding: 0; border: 1px solid var(--rule); border-radius: 8px; background: var(--raise); font-size: 19px; line-height: 1; } #popup .close:hover { border-color: var(--muted); }
 
 /* no room for three columns of work and a log beside them: the log goes under the map */
-@media (max-width: 1060px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 32%; } aside { border-left: 0; border-top: 1px solid var(--rule); } }
+@media (max-width: 1060px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 32%; } aside { border-left: 0; border-top: 1px solid var(--rule); }
+  aside:has(.peek:not([hidden])) { display: grid; grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); } .peek { grid-area: 1 / 2 / -1; height: auto; margin: 8px 10px; } }
 /* a phone: the same boxes one under another, each project with its sessions, the page scrolls */
 @media (max-width: 760px) {
   body { height: auto; } .top { flex-wrap: wrap; height: auto; padding: 8px 12px; } .top nav { flex: 1 0 100%; height: 30px; } .where { display: none; } .top select { flex: 1; min-width: 96px; max-width: none; } .top { gap: 6px; } .top :is(select, button) { padding: 0 7px; font-size: 12px; }
   main { display: block; } .strip { grid-template-columns: 1fr 1fr; gap: 1px; margin: 4px 12px 0; border-radius: 8px; overflow: hidden; background: none; } .strip span { background: var(--c); line-height: 24px; } .strip .b-work { background: var(--navy); } [data-theme=light] .strip span { color: #fff; }
   .rings { justify-content: flex-start; padding: 12px; gap: 10px 20px; }
-  .map { overflow: visible; touch-action: auto; cursor: auto; user-select: auto; padding: 0 12px 16px; } .map:active { cursor: auto; } .zoom, #edges, .you, .fly { display: none; } .note { position: static; margin: 30px 0; }
+  .map { overflow: visible; touch-action: auto; cursor: auto; user-select: auto; padding: 0 12px 16px; } .map:active { cursor: auto; } .zoom, #edges, .you, .fly, .grip { display: none; } .note { position: static; margin: 30px 0; }
   .world { position: static; transform: none !important; } .node { position: relative; transform: none !important; width: 100%; margin-top: 8px; } .group { margin-top: 18px; } .rest { width: auto; }
   .thread { position: relative; display: block; transform: none !important; width: 34px; height: 34px; padding: 7px; margin: -40px 6px 14px auto; } .session { padding-right: 46px; }
   #popup { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
   aside { border-top: 1px solid var(--rule); } .log { max-height: 70dvh; }
+  /* at the foot of the screen, and the page ends above it */
+  aside:has(.peek:not([hidden])) { display: block; } .peek { position: fixed; inset: auto 8px 8px; z-index: 4; height: 45dvh; margin: 0; box-shadow: 0 -6px 30px rgb(0 0 0 / .35); }
+  html:has(.peek:not([hidden])) { scroll-padding-bottom: calc(45dvh + 16px); } body:has(.peek:not([hidden])) { padding-bottom: calc(45dvh + 16px); }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

@@ -66,41 +66,47 @@ function shown() {
   return [...now, ...old];
 }
 
-/** The picked session with its handoffs: a live one has them, a past one is read when it is picked. */
-function detail() {
-  const now = live.find(s => s.key === sel);
+/** A session with its handoffs, the picked one or that of the small card: a live one has them, a past one is read when it is asked for. */
+function detail(key = sel) {
+  const now = live.find(s => s.key === key);
   if (now) return now;
-  const p = past.find(s => s.key === sel);
+  const p = past.find(s => s.key === key);
   if (!p) return null;
-  const line = JSON.stringify(p), had = read.get(sel);
+  const line = JSON.stringify(p), had = read.get(key);
   if (had?.line !== line) {
     const mine = { line, s: had?.s };
-    read.set(sel, mine);
+    read.set(key, mine);
     fetch(`/board/session?ws=${encodeURIComponent(p.ws)}&id=${encodeURIComponent(p.id)}`).then(r => (r.ok ? r.json() : null)).catch(() => null).then(s => { mine.s = s; draw(); });
   }
-  return read.get(sel).s;
+  return read.get(key).s;
 }
 
 // ---------- the map ----------
 
 const map = $("#map"), world = $("#world"), edges = $("#edges");
-const COL = { you: 0, group: 150, session: 425, issue: 790 }, WIDE = 1070; // left edges, as wide as app.css draws them
+const COL = { you: 0, group: 150, session: 425 }, ISSUE = 41 + 280, PAD = 28, SMALL = .75; // left edges, the issues with the gap before them (as wide as app.css draws them), the margin around it all, the smallest it is fitted to
+const CARD = 324, MIN = 240; // a reviewer card is as wide as the person drags it, all of them alike; narrower than MIN its state is cut ("Reading the answer 1:07:26")
+let want = CARD, card = CARD; // what was asked for, and what there is room for
+try { const w = Number(localStorage.getItem("v3-card")); if (w > 0 && w < Infinity) want = w; } catch {} // no storage: not kept, nothing more
 const nodes = new Map(); // id → its element, in the order a phone lists them
 let boxes = new Map(); // id → { x, y, w, h } on the map
 let bounds = { top: 0, height: 1 };
 let view = { x: 0, y: 0, k: 1 }, moved = false; // moved: the person placed the map, so it is not fitted again
+let sizing = false; // a card's edge is being dragged: the map holds still under it
 
+const room = () => Math.max(MIN, Math.floor((map.clientWidth - PAD * 2) / SMALL - ISSUE)); // as wide as a fitted map still shows whole, with its issues
 function sync(list) {
   const was = new Map(nodes);
   nodes.clear();
   let at = edges.nextElementSibling;
-  for (const { id, tag = "div", cls, html, data = {} } of list) {
+  for (const { id, tag = "div", cls, html, data = {}, props } of list) {
     const el = was.get(id) || document.createElement(tag);
     was.delete(id);
     nodes.set(id, el);
     if (el.className !== cls) el.className = cls;
     if (tag === "button") el.type = "button";
     Object.assign(el.dataset, data);
+    Object.assign(el, props);
     put(el, html);
     if (el === at) at = at.nextElementSibling; else world.insertBefore(el, at);
   }
@@ -110,20 +116,22 @@ function sync(list) {
 const youNode = { id: "you", cls: "node you", html: `${face({ face: "you" })}<b>You</b>` };
 const threadOf = s => `#/s/${encodeURIComponent(s.ws)}/${encodeURIComponent(s.id)}`; // the shipped page's address for it
 /** On the card's corner, but not in it: the card is a button itself. */
-const threadNode = ({ s }) => ({ id: `t:${s.key}`, tag: "button", cls: "thread", data: { open: threadOf(s) }, html: `<svg viewBox="0 0 24 24" role="img" aria-label="Open the thread of ${esc(s.title)}"><title>Open thread</title><path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12Z"/></svg>` });
+const threadNode = ({ s }) => ({ id: `t:${s.key}`, tag: "button", cls: "thread", data: { peek: s.key }, html: `<svg viewBox="0 0 24 24" role="img" aria-label="Open the thread of ${esc(s.title)}"><title>Open thread</title><path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12Z"/></svg>` });
+/** The card's right edge, to drag or to move with the arrow keys; the keyboard stops at the picked one's only. */
+const gripNode = ({ s }) => ({ id: `e:${s.key}`, cls: "grip", html: "", data: { grip: s.key }, props: { role: "separator", ariaOrientation: "vertical", ariaLabel: "Width of the reviewer cards", ariaHidden: s.key === sel ? null : "true", tabIndex: s.key === sel ? 0 : -1 } });
 function sessionNode(e) {
   const { s } = e, tally = [e.rounds ? `Round ${e.rounds}` : "", e.live ? (e.issues ? `${e.settled}/${e.issues} settled` : "No issues yet") : e.issues ? count(e.issues, "issue") : "No issues"].filter(Boolean).join(", ");
   const tree = s.tree ? `<span class="line"><span class="text tree" title="${esc(s.tree)}">in ${esc(s.tree)}</span></span>` : "";
   return {
     id: `s:${s.key}`, tag: "button", cls: `node session b-${e.bucket}${e.live ? "" : " past"}${s.key === sel ? " on" : ""}`, data: { s: s.key },
     // the words that change every second are written apart, or the ring would start over with them
-    html: `<span class="spin"></span>${face(s.worker)}<span class="txt"><b title="${esc(s.title)}">${esc(s.title)}</b><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span>${e.live ? `<span class="line wraps"><span class="now"></span><span class="tally">${tally}</span></span>${e.issues ? `<progress max="${e.issues}" value="${e.settled}"></progress>` : ""}${s.tests.length ? `<span class="line"><span>${testsOf(s)}</span></span>` : ""}${tree}<span class="act"></span>` : `<span class="line"><span class="now">${esc(s.label)}</span><span class="tally">${tally}</span></span>${tree}`}</span><i class="dot"></i>`,
+    html: `<span class="spin"></span>${face(s.worker)}<span class="txt"><b title="${esc(s.title)}">${esc(s.title)}</b><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span>${e.live ? `<span class="line wraps"><span class="now"></span><span class="tally">${tally}</span></span>${e.issues ? `<progress max="${e.issues}" value="${e.settled}"></progress>` : ""}${s.tests.length ? `<span class="line"><span>${testsOf(s)}</span></span>` : ""}${tree}<span class="act"></span>` : `<span class="line wraps"><span class="now">${esc(s.label)}</span><span class="tally">${tally}</span></span>${tree}`}</span><i class="dot"></i>`,
   };
 }
 /** The reviewer's own test runs in this review, not the machine's. */
 const testsOf = s => { const bad = s.tests.filter(x => x.end === "failed").length; return `${count(s.tests.length, "test run")}${bad ? `, <span class="s-high">${bad} failed</span>` : ""}`; };
 function issueNode(s) {
-  const head = (n, rest) => `<header><b>${n}</b>${s ? `<button type="button" data-open="${esc(threadOf(s))}">Open thread</button>` : ""}</header>${rest}`;
+  const head = (n, rest) => `<header><b>${n}</b>${s ? `<button type="button" data-peek="${esc(s.key)}">Open thread</button>` : ""}</header>${rest}`;
   if (!s) return { id: "issues", cls: "node issues", html: head("Issues", `<p>${read.get(sel)?.s === null ? "This session cannot be read." : "Reading…"}</p>`) };
   const all = issuesOf(fold(s)).sort(([a, x], [b, y]) => fateOf(x).settled - fateOf(y).settled || a - b);
   const some = all.slice(0, upTo("issues", ISSUES)), ran = s.tests.toReversed(), runs = ran.slice(0, upTo("tests", TESTS));
@@ -163,7 +171,7 @@ function drawMap(list) {
     links.push({ id: `y:${id}`, from: "you", to: `g:${id}`, cls: es.some(e => !e.ended) ? "warm" : "" });
     const ids = [];
     for (const e of some) {
-      out.push(sessionNode(e), threadNode(e));
+      out.push(sessionNode(e), threadNode(e), gripNode(e));
       ids.push(`s:${e.s.key}`);
       links.push({ id: `s:${e.s.key}`, from: `g:${id}`, agent: e.s.caller.id, to: `s:${e.s.key}`, cls: e.ended ? "" : `b-${e.bucket}` });
       if (e.s.key === sel) { out.push(issueNode(detail())); links.push({ id: "issues", from: `s:${e.s.key}`, to: "issues", cls: "pick" }); }
@@ -178,6 +186,8 @@ function drawMap(list) {
 }
 
 function place() {
+  card = Math.max(MIN, Math.min(want, room()));
+  world.style.setProperty("--card", `${card}px`);
   boxes = new Map();
   const size = id => { const el = nodes.get(id); return { w: el.offsetWidth, h: el.offsetHeight }; };
   const set = (id, x, y) => { boxes.set(id, { x, y, ...size(id) }); nodes.get(id).style.transform = `translate(${x}px, ${y}px)`; };
@@ -188,15 +198,22 @@ function place() {
     let at = y + (tall - high) / 2;
     for (const id of ids) {
       set(id, COL.session, at);
-      const thread = id.replace(/^s:/, "t:"), b = boxes.get(id);
-      if (thread !== id) set(thread, b.x + b.w - size(thread).w - 6, at + 22);
+      const b = boxes.get(id);
+      if (id.startsWith("s:")) {
+        const thread = id.replace("s", "t");
+        set(thread, b.x + b.w - size(thread).w - 6, at + 22);
+      }
       at += b.h + 10;
     }
     y += tall + 34;
   }
-  const mine = boxes.get(`s:${sel}`);
-  if (nodes.has("issues") && mine) set("issues", COL.issue, mine.y + mine.h / 2 - size("issues").h / 2);
+  const mine = boxes.get(`s:${sel}`), max = room();
+  if (nodes.has("issues") && mine) set("issues", mine.x + mine.w + 41, mine.y + mine.h / 2 - size("issues").h / 2);
   if (nodes.has("you")) set("you", COL.you, (mine ? mine.y + mine.h / 2 : (y - 34) / 2) - 32); // beside the picked one, so in sight with it
+  for (const [id, b] of boxes) if (id.startsWith("s:")) { // after all the measuring: a height set in between makes the browser lay out again for every card
+    const grip = Object.assign(nodes.get(id.replace("s", "e")), { ariaValueNow: card, ariaValueMin: MIN, ariaValueMax: max });
+    Object.assign(grip.style, { height: `${b.h}px`, transform: `translate(${b.x + b.w - 4}px, ${b.y}px)` });
+  }
   const all = [...boxes.values()], top = Math.min(0, ...all.map(b => b.y));
   bounds = { top, height: Math.max(1, ...all.map(b => b.y + b.h)) - top };
 
@@ -209,22 +226,23 @@ function place() {
     paths.set(l.id, curve(from, boxes.get(l.to)));
     return `<path class="${l.cls}" d="${paths.get(l.id)}"/>`;
   }).join(""));
-  if (!moved) fit();
+  if (!moved && !sizing) fit();
 }
 
 /** Everything in sight; when that would be too small to read, the picked session in the middle and its issues whole: "You" is cut off first. */
 function fit() {
-  const w = map.clientWidth, h = map.clientHeight, pad = 28;
-  const wide = Math.min(1.15, (w - pad * 2) / WIDE), k = Math.max(.75, Math.min(wide, Math.max(.95, (h - pad * 2) / bounds.height)));
+  const w = map.clientWidth, h = map.clientHeight, pad = PAD, all = COL.session + card + ISSUE;
+  const wide = Math.min(1.15, (w - pad * 2) / all), k = Math.max(SMALL, Math.min(wide, Math.max(.95, (h - pad * 2) / bounds.height)));
   const mine = boxes.get(`s:${sel}`), spare = h - bounds.height * k;
   const y = spare >= pad * 2 || !mine ? Math.max(pad, spare / 2) - bounds.top * k : Math.min(pad - bounds.top * k, Math.max(h - pad - (bounds.top + bounds.height) * k, h / 2 - (mine.y + mine.h / 2) * k));
-  look({ k, x: w - pad >= WIDE * k ? (w - WIDE * k) / 2 : w - pad - WIDE * k, y });
+  look({ k, x: w - pad >= all * k ? (w - all * k) / 2 : w - pad - all * k, y });
 }
 function look(v) {
   view = v;
   world.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.k})`;
 }
 function zoom(by, x = map.clientWidth / 2, y = map.clientHeight / 2) {
+  if (sizing) return;
   moved = true;
   const k = Math.min(2, Math.max(.3, view.k * by)), r = k / view.k;
   look({ k, x: x - (x - view.x) * r, y: y - (y - view.y) * r });
@@ -264,14 +282,14 @@ function drawNumbers(list) {
   put($("#rings"), out.join(""));
 }
 
+const nameIn = (s, id) => (id === "you" ? "You" : id === s.caller.id ? s.caller.name : s.worker.name);
 function drawLog(list) {
   const lines = list.flatMap(e => {
     const { s } = e;
     if (!e.live) return [{ t: s.at, s, tone: e.bucket, text: `${esc(s.label)}, ${count(s.rounds, "round")}${s.issues ? `, ${count(s.issues, "issue")}` : ""}`, run: true }];
-    const name = id => (id === "you" ? "You" : id === s.caller.id ? s.caller.name : s.worker.name);
     if (!s.events.length) return [{ t: s.since || e.at, s, tone: e.bucket, text: esc(s.label) }]; // ended before any handoff
     const silent = e.bucket === "stuck" && s.warn && !e.ended ? [{ t: s.since, s, tone: "stuck", text: `<b>${esc(s.caller.name)}</b> has not answered since` }] : [];
-    return [...silent, ...s.events.map(x => ({ t: x.t, s, tone: x.stopped ? "stuck" : x.end ? e.bucket : x.from === s.worker.id ? "turn" : "work", text: `<b>${esc(name(x.from))}</b> ${esc(x.text)}`, say: x.say }))];
+    return [...silent, ...s.events.map(x => ({ t: x.t, s, tone: x.stopped ? "stuck" : x.end ? e.bucket : x.from === s.worker.id ? "turn" : "work", text: `<b>${esc(nameIn(s, x.from))}</b> ${esc(x.text)}`, say: x.say }))];
   }).sort((a, b) => b.t - a.t);
   const stuck = lines.filter(l => l.tone === "stuck");
   put($("#tabs"), [["all", "All", lines], ["stuck", "Stuck or stopped", stuck]].map(([id, name, of]) => `<button type="button" data-tab="${id}" aria-pressed="${tab === id}">${name} <small>${of.length}</small></button>`).join(""));
@@ -289,6 +307,61 @@ function tickWords(list) {
     write(el.querySelector(".act"), bucket === "work" ? s.acts.findLast(a => a[3].startsWith(`${fold(s).round}:`))?.[1] || "" : "");
   }
   for (const el of world.querySelectorAll(".clock")) write(el, since(Number(el.dataset.since)));
+  if (watched) write(peek.querySelector(".now"), peekWords()[1]);
+}
+
+// ---------- the small card: one thread as it runs, whatever the map shows ----------
+
+const peek = $("#peek"), feed = $("#feed");
+let watched = null; // the session it is about
+let opener = null, follow = true; // what opened it; follow: the reader is at the end, where the news comes
+const listed = key => [...live, ...past].find(s => s.key === key);
+/** How its session stands, on the map or not. In neither list it is gone, or on its way from one to the other: no clock runs for it. */
+function peekWords() {
+  const s = detail(watched);
+  if (s) return standing(s);
+  return ["", !listed(watched) ? "Not in the list now" : read.get(watched).s === null ? "This session cannot be read." : "Reading…"];
+}
+function drawPeek() {
+  if (!watched) return;
+  const s = detail(watched), known = listed(watched);
+  if (known) $("#peek-title").textContent = $("#peek-title").title = known.title; // it can begin without one, too
+  peek.className = `peek b-${peekWords()[0]}`;
+  if (!s) return; // what was read stays
+  put($("#peek-who"), `<span class="spin"></span>${face(s.worker)}<span class="txt"><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span><span class="line"><span class="now"></span></span></span>`);
+  if (!follow) return; // the server thins out the older lines as more come: the place would be lost
+  // by round, not by time: one can begin in the second the one before it ended
+  put(feed, s.events.map(x => `<p><time>${esc(clockText(x.t))}</time> <b>${esc(nameIn(s, x.from))}</b> ${esc(x.text)}${x.say ? `<small>${esc(x.say)}</small>` : ""}</p>${x.to === s.worker.id ? s.acts.filter(a => a[3].startsWith(`${x.r}:`)).map(a => `<p class="did"><time>${esc(clockText(a[0]))}</time> ${esc(a[1])}</p>`).join("") : ""}`).join(""));
+  feed.scrollTop = feed.scrollHeight;
+}
+let box = ""; // the list's size, as it was last looked after: when that changes the end can come and go without any scrolling, or a scroll event be nobody's doing
+const boxOf = () => `${feed.clientWidth} ${feed.clientHeight}`;
+feed.onscroll = () => {
+  if (boxOf() !== box) return; // the observer comes next
+  const was = follow;
+  follow = feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 1; // whole numbers of what need not be whole
+  if (follow && !was) drawPeek(); // only on the way back, or a slow way up would be pulled down again
+};
+new ResizeObserver(() => { box = boxOf(); if (follow) feed.scrollTop = feed.scrollHeight; else feed.onscroll(); }).observe(feed);
+function openPeek(key, by) {
+  if (!listed(key)) return; // on its way from one list to the other, its button about to be drawn anew
+  if (read.get(key)?.s === null) read.delete(key); // it could not be read: asked again
+  watched = key;
+  opener = by;
+  follow = true;
+  put(feed, "");
+  $("#peek-full").dataset.open = threadOf(listed(key));
+  put($("#peek-who"), '<span class="line"><span class="now"></span></span>');
+  peek.hidden = false;
+  draw();
+  $("#peek-full").focus();
+}
+function closePeek() {
+  const mine = peek.contains(document.activeElement) || document.activeElement === document.body, key = watched;
+  watched = null;
+  peek.hidden = true;
+  // back to what opened it, or to the same session's own button when that was drawn anew
+  if (mine) (opener.isConnected ? opener : [...world.querySelectorAll(".thread")].find(b => b.dataset.peek === key) || $("#all")).focus({ preventScroll: true });
 }
 
 let list = [], expires = Infinity; // what is on the page, and when the first of it gets too old for the chosen time
@@ -310,6 +383,7 @@ function draw() {
   $("#note").hidden = list.length > 0;
   put($("#note"), all.length ? 'Nothing is running right now. <button type="button" data-all>Show all</button>' : live.length + past.length ? "No review in this time. Choose a longer time or another project above." : "No reviews found. Start one, or run the dashboard with --root on the folder that holds your projects.");
   drawNumbers(all);
+  drawPeek(); // before the words are written
   drawMap(list);
   drawLog(list);
 }
@@ -322,7 +396,9 @@ $("#folder").onchange = () => { folder = $("#folder").value; moved = false; draw
 document.addEventListener("click", e => {
   const at = q => e.target.closest(q)?.dataset;
   const o = at("[data-open]"), s = at("[data-s]"), m = at("[data-more]"), t = at("[data-tab]"), z = at("[data-zoom]");
-  if (o) openPopup(o.open);
+  if (o) openPopup(o.open, e.target.closest("[data-open]"));
+  if (at("[data-peek]")) openPeek(at("[data-peek]").peek, e.target.closest("[data-peek]"));
+  if (e.target.closest("#peek .close")) closePeek();
   if (at("[data-all]")) { $("#running").click(); $("#running").focus(); }
   if (s) {
     if (read.get(s.s)?.s === null) read.delete(s.s); // it could not be read: asked again
@@ -332,7 +408,7 @@ document.addEventListener("click", e => {
   }
   if (m) more.set(m.more, (more.get(m.more) || 0) + (m.more.startsWith("log:") ? LOG : STEP));
   if (t) tab = t.tab;
-  if (z) { if (Number(z.zoom)) zoom(Number(z.zoom)); else { moved = false; fit(); } }
+  if (z) { if (Number(z.zoom)) zoom(Number(z.zoom)); else if (!sizing) { moved = false; fit(); } }
   if (s || m || t) draw();
   if (s && flat.matches && e.target.closest(".entry")) nodes.get(`s:${sel}`)?.scrollIntoView({ block: "start" }); // the map lies above the log there
 });
@@ -343,37 +419,68 @@ const flat = matchMedia("(max-width: 760px)"); // the map is a list there, and s
 map.addEventListener("wheel", e => {
   if (flat.matches) return;
   e.preventDefault();
+  if (sizing) return;
   const box = map.getBoundingClientRect();
   if (e.ctrlKey || e.metaKey) return zoom(Math.exp(-e.deltaY / 200), e.clientX - box.left, e.clientY - box.top);
   moved = true;
   look({ ...view, x: view.x - e.deltaX, y: view.y - e.deltaY });
 }, { passive: false });
+/** All reviewer cards as wide as w, as far as there is room. */
+function resize(w) {
+  want = Math.max(MIN, Math.min(Math.round(w), room()));
+  place();
+}
+const keep = () => { try { localStorage.setItem("v3-card", want); } catch {} };
+let held = false; // one pointer at a time has the map, or a card's edge
 map.addEventListener("pointerdown", e => {
-  if (flat.matches || e.button || e.target.closest(".zoom")) return;
-  const from = { x: e.clientX, y: e.clientY }, was = view;
+  if (held || flat.matches || e.button || e.target.closest(".zoom")) return;
+  const from = { x: e.clientX, y: e.clientY }, was = view, wide = e.target.closest(".grip") && card;
   let drag = false;
+  held = true;
+  sizing = Boolean(wide); // from here on, not from the first move: the width is reckoned from where the map is now
   const move = p => {
     if (p.pointerId !== e.pointerId) return;
     if (!p.buttons) return up(); // let go where nobody saw it
     const dx = p.clientX - from.x, dy = p.clientY - from.y;
-    if (!drag && Math.hypot(dx, dy) < 5) return; // a click that shook
-    if (!drag) { drag = moved = true; map.setPointerCapture(e.pointerId); }
-    look({ ...was, x: was.x + dx, y: was.y + dy });
+    if (!drag && !wide && Math.hypot(dx, dy) < 5) return; // a click that shook
+    if (!drag) {
+      drag = true;
+      if (wide) map.classList.add("sizing"); else moved = true;
+      map.setPointerCapture(e.pointerId);
+    }
+    if (wide) resize(wide + dx / was.k); else look({ ...was, x: was.x + dx, y: was.y + dy });
   };
-  const up = p => { if (!p || p.pointerId === e.pointerId) for (const [name, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) removeEventListener(name, f); };
+  const up = p => {
+    if (p && p.pointerId !== e.pointerId) return;
+    for (const [name, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) removeEventListener(name, f);
+    held = sizing = false;
+    map.classList.remove("sizing");
+    if (wide && drag) keep();
+    if (wide) place();
+  };
   for (const [name, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) addEventListener(name, f);
 });
 // what the keyboard reaches comes into sight by moving the map, not by scrolling its frame
 map.addEventListener("scroll", () => { if (!flat.matches) map.scrollTo(0, 0); });
-map.addEventListener("focusin", e => {
-  if (!flat.matches) map.scrollTo(0, 0); // before it is measured
-  if (flat.matches || !e.target.matches(":focus-visible") || !world.contains(e.target)) return;
-  const b = e.target.getBoundingClientRect(), m = map.getBoundingClientRect();
+function reveal(el) {
+  const b = el.getBoundingClientRect(), m = map.getBoundingClientRect();
   if (b.left >= m.left && b.top >= m.top && b.right <= m.right && b.bottom <= m.bottom) return;
   moved = true;
   look({ ...view, x: view.x + (m.left + m.right - b.left - b.right) / 2, y: view.y + (m.top + m.bottom - b.top - b.bottom) / 2 });
+}
+map.addEventListener("focusin", e => {
+  if (!flat.matches) map.scrollTo(0, 0); // before it is measured
+  if (!flat.matches && e.target.matches(":focus-visible") && world.contains(e.target)) reveal(e.target);
 });
-new ResizeObserver(() => { if (!moved) fit(); }).observe(map);
+map.addEventListener("keydown", e => {
+  const by = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+  if (!by || !e.target.closest(".grip")) return;
+  e.preventDefault();
+  resize(card + by);
+  keep();
+  reveal(e.target);
+});
+new ResizeObserver(place).observe(map); // more room or less for the cards, too
 flat.addEventListener("change", draw);
 setInterval(() => {
   if (nowS() > expires) return draw();
@@ -389,16 +496,16 @@ function tell(what, text) {
 }
 // one tick of the server comes as several events: they are drawn together, or a session that changes sides would be gone for a moment
 let due = 0, news = [];
-const later = () => { due ||= setTimeout(() => { due = 0; draw(); for (const [s, x] of news.splice(0)) fly(s, x); refocus(); }, 40); };
-let es, told; // told: what this stream has sent so far
+const later = () => { due ||= setTimeout(() => { due = 0; draw(); for (const [s, x] of news.splice(0)) fly(s, x); }, 40); };
+let es, begun; // begun: this stream has sent its first list
 function listen() {
   tell("stream", "Connecting");
   es = new EventSource("/board/stream");
-  told = new Set();
-  es.addEventListener("past", e => { told.add("past"); const d = JSON.parse(e.data); past = d.past; $("#where").textContent = d.root; later(); });
+  begun = false;
+  es.addEventListener("past", e => { const d = JSON.parse(e.data); past = d.past; $("#where").textContent = d.root; later(); });
   es.addEventListener("live", e => {
-    const had = told.has("live") && new Map(live.map(s => [s.key, s.events.length]));
-    told.add("live"); // the first list is where it starts: what happened before does not fly
+    const had = begun && new Map(live.map(s => [s.key, s.events.length]));
+    begun = true; // the first list is where it starts: what happened before does not fly
     live = JSON.parse(e.data);
     if (had) for (const s of live) for (const x of s.events.slice(had.get(s.key) ?? -1)) news.push([s, x]); // one that joins shows its latest
     later();
@@ -413,14 +520,12 @@ listen();
 // ---------- the popup: the shipped pages, a thread, the whole list or the settings, in this page's look ----------
 
 const popup = $("#popup");
-let from = null; // the address it was opened with, until the keyboard is back in place
-function openPopup(hash) {
+function openPopup(hash, by) {
+  by.focus(); // where the browser puts the keyboard back; not every one does that for a click
   popup.querySelector("iframe")?.remove(); // closed a moment ago, its close event still to come
   es.close(); // a browser opens six streams for one address, over all its tabs: the thread needs one, and what it reads on request another
   news = [];
   tell("stream", "Paused");
-  from = hash;
-  told.clear();
   const frame = document.createElement("iframe"), settings = hash === "#/settings";
   popup.ariaLabel = frame.title = settings ? "Settings" : "Reviews";
   frame.src = `/v1/${settings ? "settings" : "v3"}${hash}`;
@@ -433,12 +538,6 @@ popup.onclose = () => { // it comes late: by then the popup can be open again, o
   frame.remove();
   listen();
 };
-/** The browser puts the focus back on what opened the popup; when the news drew that anew, it goes to the session's own button. */
-function refocus() {
-  if (from === null || !told.has("past") || !told.has("live")) return;
-  if (document.activeElement === document.body) ([...world.querySelectorAll(".thread")].find(b => b.dataset.open === from) || $("#all")).focus({ preventScroll: true });
-  from = null;
-}
 /** Every way out: what the page inside still has to save goes first (popup.js). */
 function shut() {
   const page = popup.querySelector("iframe")?.contentDocument; // none when the server is gone and the browser's own error page is there
@@ -448,4 +547,8 @@ function shut() {
 }
 popup.onclick = e => { if (e.target === popup || e.target.closest(".close")) shut(); }; // beside it, or the cross
 popup.oncancel = e => { e.preventDefault(); shut(); }; // the system's way back
-document.addEventListener("keydown", e => { if (popup.open && e.key === "Escape" && !e.isComposing) { e.preventDefault(); shut(); } }); // a browser lets a second one through its cancel
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.isComposing) return;
+  if (popup.open) { e.preventDefault(); shut(); } // a browser lets a second one through its cancel
+  else if (watched) closePeek();
+});

@@ -26,6 +26,7 @@ fs.writeFileSync(path.join(agents, "run", "test-slot.lock"), "");
 const FAR = path.join(tmp, "far # %é"), closedKey = "00000000-0000-4000-8000-000000000001";
 fs.mkdirSync(path.join(process.env.HOME, ".cross-review", "history"), { recursive: true });
 
+const MIN = 240; // the narrowest a reviewer card gets
 const now = Math.floor(Date.now() / 1000), root = path.join(tmp, "work"), pid = process.pid;
 const CC = { name: "claude-code", title: "Claude Code" }, CX = { name: "codex-mcp-client", title: "Codex" };
 const TITLES = ["Cart total ignores the discount", "A failed payment keeps the lock", "Retry can charge twice <img src=x onerror=alert(1)>", "The empty cart has no way back", "Currency is rounded per line", "The coupon field takes any length", "Two tabs overwrite each other", "The receipt misses the tax", "Old carts are never removed", "The total flickers on load"];
@@ -188,9 +189,9 @@ try {
   await p.call("Emulation.setDeviceMetricsOverride", { width: 900, height: 480, deviceScaleFactor: 1, mobile: false });
   await click(CART);
   await click('[data-zoom="0"]');
-  assert.ok(await p.evaluate("document.querySelector('.issues [data-open]').getBoundingClientRect().top < document.querySelector('#map').getBoundingClientRect().top"), "it starts out of sight");
+  assert.ok(await p.evaluate("document.querySelector('.issues [data-peek]').getBoundingClientRect().top < document.querySelector('#map').getBoundingClientRect().top"), "it starts out of sight");
   await p.evaluate("document.querySelector('#folder').focus()");
-  for (const goal of [".issues [data-open]", ".issues > button"]) {
+  for (const goal of [".issues [data-peek]", ".issues > button"]) {
     for (let i = 0; i < 40 && !await p.evaluate(`document.activeElement.matches('${goal}')`); i++) for (const type of ["keyDown", "keyUp"]) await p.call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     await nap(200);
     assert.ok(await p.evaluate(`(() => { const a = document.activeElement.getBoundingClientRect(), m = document.querySelector('#map').getBoundingClientRect(); return document.activeElement.matches('${goal}') && a.top >= m.top && a.bottom <= m.bottom && a.left >= m.left })()`), `${goal} is in sight when the keyboard reaches it`);
@@ -201,27 +202,303 @@ try {
   await p.evaluate("[...document.querySelectorAll('.entry')].find(e => /Harvest/.test(e.textContent)).click()");
   await p.waitFor("(b => b.top >= 0 && b.bottom <= innerHeight)(document.querySelector('.session.on').getBoundingClientRect())");
 
-  // ---------- the popup: a thread and the list, on the shipped pages in the map's look ----------
+  // ---------- one width for every reviewer card ----------
   const size = (w, h) => p.call("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  const rect = q => p.evaluate(`(b => ({ l: b.left, r: b.right, t: b.top, b: b.bottom, h: b.height }))(document.querySelector(${JSON.stringify(q)}).getBoundingClientRect())`);
+  const widths = () => p.evaluate("[...new Set([...document.querySelectorAll('.session')].map(e => e.offsetWidth))]");
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1.6, `${what}: ${a} is not ${b}`);
+  const pickedIn = () => p.evaluate("(m => [...document.querySelectorAll('.issues, .session.on')].map(e => e.getBoundingClientRect()).every(b => b.left >= m.left - 1 && b.right <= m.right + 1))(document.querySelector('#map').getBoundingClientRect())");
+  await size(1440, 860);
+  await click(CART);
+  await click('[data-zoom="0"]');
+  await click('[data-zoom="1.2"]');
+  await nap(200);
+  assert.deepEqual(await widths(), [324]);
+  // the edge of a card nobody picked, one that is over: it follows the pointer on a map that is zoomed, and every card with it
+  const OTHER = await p.evaluate("(m => [...document.querySelectorAll('.session.past')].map(e => [e.dataset.s, e.getBoundingClientRect()]).find(([, b]) => b.top > m.top && b.bottom < m.bottom)[0])(document.querySelector('#map').getBoundingClientRect())");
+  const EDGE = `.grip[data-grip="${OTHER}"]`, SELF = `.session[data-s="${OTHER}"]`, still = await at();
+  let g = await rect(EDGE), gx = (g.l + g.r) / 2, gy = g.t + 8, start = (await rect(SELF)).r;
+  await mouse("mousePressed", gx, gy);
+  await mouse("mouseMoved", gx + 30, gy);
+  await mouse("mouseMoved", gx + 96, gy);
+  near((await rect(SELF)).r, start + 96, "the edge under the pointer");
+  assert.equal((await widths()).length, 1, "one width");
+  assert.ok((await widths())[0] > 380);
+  // the wheel, a second finger, the zoom buttons and news from the server: the map stays, and the edge stays with the pointer
+  await p.call("Input.dispatchMouseEvent", { type: "mouseWheel", x: gx, y: gy, deltaX: 0, deltaY: 120 });
+  await p.evaluate("(m => { const f = (n, x) => m.dispatchEvent(new PointerEvent(n, { pointerId: 99, bubbles: true, buttons: 1, clientX: x, clientY: 500 })); f('pointerdown', 300); f('pointermove', 400); f('pointerup', 400); })(document.querySelector('#map'))");
+  await click('[data-zoom="1.2"]');
+  await click('[data-zoom="0"]');
+  put("harbor-app", "review-impl-20261222-002", { title: "News in the middle of a drag", ago: 60, state: { pid }, rounds: [{ status: "running", started: now - 50, elapsed: 0, acts: acts(2) }] });
+  await p.waitFor("/News in the middle/.test(document.querySelector('#world').textContent)");
+  assert.equal(await at(), still, "the map did not move");
+  await mouse("mouseMoved", gx + 60, gy);
+  near((await rect(SELF)).r, start + 60, "the edge after the news");
+  await mouse("mouseReleased", gx + 60, gy);
+  assert.deepEqual([await at(), await p.evaluate("document.querySelector('.session.on').dataset.s"), await overlaps()], [still, "shop-web/review-impl-20261222-001", 0], "the map as it was placed, nothing picked, no box on another");
+  const kept = (await widths())[0];
+  await p.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: gx + 200, y: gy, buttons: 0 });
+  assert.deepEqual(await widths(), [kept], "let go is let go");
+  // taken away by the system: nothing sticks, and the map can be dragged again
+  g = await rect(EDGE); gx = (g.l + g.r) / 2; gy = g.t + 8;
+  await mouse("mousePressed", gx, gy);
+  await mouse("mouseMoved", gx + 20, gy);
+  await p.evaluate("dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }))");
+  const cut = await widths();
+  await mouse("mouseMoved", gx + 90, gy);
+  await mouse("mouseReleased", gx + 90, gy);
+  assert.deepEqual(await widths(), cut);
+  await mouse("mousePressed", x, y); await mouse("mouseMoved", x - 60, y + 20); await mouse("mouseReleased", x - 60, y + 20);
+  assert.notEqual(await at(), still, "a drag moves the map again");
+  // as narrow and as wide as it goes; on a map that places itself the picked one and its issues are whole
+  await click('[data-zoom="0"]');
+  const pull = async by => { const b = await rect(".session.on ~ .grip[tabindex='0']"), px = (b.l + b.r) / 2, py = Math.max(b.t, (await rect("#map")).t) + 8; await mouse("mousePressed", px, py); await mouse("mouseMoved", px + by, py); await mouse("mouseReleased", px + by, py); await nap(150); return (await widths())[0]; };
+  // a map that places itself waits with that until the edge is let go
+  const fitted = await at();
+  g = await rect(EDGE); gx = (g.l + g.r) / 2; gy = g.t + 8; start = (await rect(SELF)).r;
+  await mouse("mousePressed", gx, gy);
+  await p.call("Input.dispatchMouseEvent", { type: "mouseWheel", x: gx, y: gy, deltaX: 60, deltaY: 0 }); // before the pointer has moved at all
+  await mouse("mouseMoved", gx + 200, gy);
+  near((await rect(SELF)).r, start + 200, "the edge on a fitted map");
+  assert.equal(await at(), fitted);
+  await mouse("mouseReleased", gx + 200, gy);
+  assert.notEqual(await at(), fitted, "let go, it is fitted again");
+  assert.equal(await pull(-900), MIN);
+  assert.equal(await overlaps(), 0);
+  assert.ok(await p.evaluate("[...document.querySelectorAll('.session')].every(e => { const b = e.getBoundingClientRect(); return [...e.querySelectorAll('*')].every(x => x.getBoundingClientRect().right <= b.right + 1) && (n => n.scrollWidth <= n.clientWidth + 1)(e.querySelector('.now')); })"), "nothing sticks out of the narrowest card, and its state is whole");
+  await shot("narrow");
+  const most = await pull(1500);
+  assert.ok(most > 900 && await pickedIn(), `${most}`);
+  await shot("wide");
+  for (const [w, h] of [[1186, 662], [820, 1000]]) {
+    await size(w, h);
+    await nap(250);
+    assert.ok((await widths())[0] < most && await pickedIn(), `${w}: as wide as there is room`);
+    await clean(`wide ${w}`);
+  }
+  // the keys start from the width in effect, not from the one that waits for room
+  const TAB = ".grip[tabindex='0']", value = () => p.evaluate(`Number(document.querySelector("${TAB}").ariaValueNow)`), key1 = async k => { for (const type of ["keyDown", "keyUp"]) await p.call("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27, ArrowLeft: 37, ArrowRight: 39 }[k] }); };
+  assert.deepEqual(await p.evaluate("[document.querySelectorAll('.grip').length === document.querySelectorAll('.session').length, document.querySelectorAll('.grip[tabindex=\"0\"]').length, [...document.querySelectorAll('.grip:not([tabindex=\"0\"])')].every(e => e.ariaHidden === 'true')]"), [true, 1, true], "one of them is a stop for the keyboard");
+  await size(1440, 860);
+  await nap(250);
+  assert.deepEqual(await widths(), [most], "the room is back, and so is the width");
+  await size(820, 1000);
+  await nap(250);
+  const held = (await widths())[0];
+  await p.evaluate(`document.querySelector("${TAB}").focus()`);
+  await key1("ArrowLeft");
+  assert.deepEqual([await widths(), await value(), await p.evaluate("document.activeElement.role")], [[held - 16], held - 16, "separator"]);
+  // on a map somebody zoomed, the edge stays in sight while the keys push it
+  for (let i = 0; i < 14; i++) await key1("ArrowLeft");
+  await click('[data-zoom="1.2"]'); await click('[data-zoom="1.2"]');
+  const scale = () => p.evaluate("document.querySelector('#world').style.transform.match(/scale.*/)[0]"), k = await scale();
+  for (let i = 0; i < 12; i++) await key1("ArrowRight");
+  const [e1, m1] = [await rect(TAB), await rect("#map")];
+  assert.ok(e1.l >= m1.l && e1.r <= m1.r, `the edge is in sight: ${JSON.stringify([e1, m1])}`);
+  assert.equal(await scale(), k, "without fitting the map");
+  // kept over a visit; what is no width, or no storage at all, is the first width again
+  await size(1440, 860);
+  await click('[data-zoom="0"]');
+  const last = (await widths())[0], again1 = async () => { await p.goto(`http://127.0.0.1:${d.port}/v3/?${Math.random()}`); await p.waitFor("document.querySelectorAll('.session').length", 15000); };
+  await again1();
+  assert.deepEqual(await widths(), [last]);
+  for (const bad of ["wide", "-5", "", "Infinity"]) {
+    await p.evaluate(`localStorage.setItem('v3-card', '${bad}')`);
+    await again1();
+    assert.deepEqual(await widths(), [324], `kept: "${bad}"`);
+  }
+  const { identifier } = await p.call("Page.addScriptToEvaluateOnNewDocument", { source: "Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('no', 'SecurityError'); } })" });
+  await again1();
+  assert.ok(await pull(40) > 324, "without storage it still stretches");
+  await clean("no storage");
+  await p.call("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  await again1();
+  await p.evaluate("(s => { s.value = '168'; s.onchange(); })(document.querySelector('#span'))"); // as it was before the page was loaded anew
+  await click("#theme");
+
+  // ---------- the small card: a thread as it runs, beside a map that lives on ----------
+  {
+    const CRATES = "orchard/review-impl-20261222-005", PEEK = ".thread[data-peek=\"" + CRATES + "\"]";
+    const peek = () => p.evaluate("(e => ({ open: !e.hidden, title: e.querySelector('header b').textContent, now: e.querySelector('.now').textContent, spins: getComputedStyle(e.querySelector('.spin')).display !== 'none' }))(document.querySelector('#peek'))");
+    const rows = () => texts("#feed > *"), streams = () => p.evaluate("[...streams].filter(s => s.readyState !== 2).length");
+    const crates = (n, more = {}) => put("orchard", "review-impl-20261222-005", { title: "Count the crates", ago: 200, state: { pid }, rounds: [{ status: "running", started: now - 190, elapsed: 0, acts: acts(n) }], ...more });
+    // two rounds that share a second: the handoff, what was done in that round, the answer, and the next
+    crates(0, { inputs: ["## FIXED_ITEMS\nISSUE-1: fixed\n"], rounds: [{ status: "completed", started: now - 190, elapsed: 60, acts: acts(2), review: issue(1) + verdict("REVISE", "One gap.") }, { status: "running", started: now - 130, elapsed: 0, acts: acts(3).slice(1) }] });
+    await p.waitFor(`document.querySelector('${PEEK}')`, 20000);
+    const before = await rect("#map"), on = await p.evaluate("document.querySelector('.session.on').dataset.s");
+    await click(PEEK);
+    assert.deepEqual([(await peek()).open, (await peek()).title, (await peek()).spins], [true, "Count the crates", true]);
+    assert.match((await peek()).now, /^Working \d+:\d\d$/);
+    assert.deepEqual((await p.evaluate("[...document.querySelector('#feed').children].map(e => e.textContent.slice(e.querySelector('time').textContent.length).trim())")).map(t => (/^(You|Claude Code|Codex|Read|Ran)/.exec(t) || [t])[0]), ["You", "Claude Code", "Ran", "Read", "Codex", "Claude Code", "Read", "Read"]);
+    assert.deepEqual([await streams(), await p.evaluate("document.querySelectorAll('iframe').length"), await p.evaluate("document.querySelector('.session.on').dataset.s"), await rect("#map")], [1, 0, on, before], "the map keeps its stream, its pick and its size");
+    assert.equal(await p.evaluate("document.activeElement.textContent"), "Full thread");
+    // time passes, and the reviewer goes on: nobody clicks
+    await p.evaluate("window.was = document.querySelector('#peek .now').textContent");
+    await p.waitFor("document.querySelector('#peek .now').textContent !== was");
+    crates(150);
+    await p.waitFor("/part-149/.test(document.querySelector('#feed').lastElementChild.textContent)");
+    const end = "(e => e.scrollHeight - e.scrollTop - e.clientHeight <= 1)(document.querySelector('#feed'))";
+    assert.ok(await p.evaluate(end), "it follows");
+    await shot("peek");
+    // scrolled up, the reader keeps the place, though the server sends the older lines anew by halves; the rest goes on
+    await p.evaluate("(e => { e.scrollTop = 700; })(document.querySelector('#feed'))");
+    await nap(100);
+    const read1 = async () => p.evaluate("(e => [e.scrollTop, e.childElementCount, [...e.children].find(x => x.offsetTop >= e.scrollTop + e.offsetTop)?.textContent])(document.querySelector('#feed'))"), place = await read1();
+    crates(151);
+    await p.waitFor(`/part-150/.test(document.querySelector('.session[data-s="${CRATES}"] .act').textContent)`);
+    await nap(300);
+    assert.deepEqual(await read1(), place);
+    await p.evaluate("(e => { e.scrollTop = e.scrollHeight; })(document.querySelector('#feed'))");
+    await p.waitFor("/part-150/.test(document.querySelector('#feed').lastElementChild.textContent)");
+    assert.ok(await p.evaluate(end));
+    // a few pixels up is up as well, also when they come one by one
+    for (let i = 0; i < 5; i++) { await p.evaluate("document.querySelector('#feed').scrollTop--"); await nap(40); }
+    assert.equal(await p.evaluate("(e => Math.round(e.scrollHeight - e.scrollTop - e.clientHeight))(document.querySelector('#feed'))"), 5);
+    crates(152);
+    await p.waitFor(`/part-151/.test(document.querySelector('.session[data-s="${CRATES}"] .act').textContent)`);
+    await nap(300);
+    assert.ok(!/part-151/.test((await rows()).at(-1)));
+    // a window that changes its size: who was at the end stays there, and who sees it all again gets the news again
+    crates(7);
+    await p.evaluate("(e => { e.scrollTop = e.scrollHeight; })(document.querySelector('#feed'))");
+    await p.waitFor("/part-6/.test(document.querySelector('#feed').lastElementChild.textContent)");
+    await size(844, 390);
+    await nap(250);
+    assert.ok(await p.evaluate(end), "still at the end in a low window");
+    await p.evaluate("document.querySelector('#feed').scrollTop = 0");
+    await nap(100);
+    await size(820, 1400);
+    await nap(250);
+    crates(8);
+    await p.waitFor("/part-7/.test(document.querySelector('#feed').lastElementChild.textContent)");
+    await size(1440, 860);
+    // another one picked, another project on show: it stays with its own, and goes on
+    await click(CART);
+    await project("shop-web");
+    assert.equal(await p.evaluate(`document.querySelector('${PEEK}')`), null);
+    crates(12);
+    await p.waitFor("/part-11/.test(document.querySelector('#feed').lastElementChild.textContent)");
+    assert.equal((await peek()).title, "Count the crates");
+    await project("All projects");
+    // it ends, and later runs again, the news of it in two parts
+    const over = { status: "completed", started: now - 190, elapsed: 100, acts: acts(2), review: verdict("APPROVE", "All there.") };
+    crates(0, { ago: 9000, meta: "APPROVE", state: { ended_at: now - 7000 }, rounds: [{ ...over, started: now - 8000 }] });
+    await p.waitFor("document.querySelector('#peek .now').textContent === 'approved' && /returned the result/.test(document.querySelector('#feed').textContent)");
+    assert.equal((await peek()).spins, false);
+    await p.evaluate("window.slow = 200; window.shut = 0; new MutationObserver(() => shut++).observe(document.querySelector('#peek'), { attributeFilter: ['hidden'] })");
+    fs.rmSync(path.join(root, "orchard", ".cross-review", "sessions", "review-impl-20261222-005"), { recursive: true });
+    crates(4, { ago: 200, title: "Count the crates again" });
+    await p.waitFor("/^Working/.test(document.querySelector('#peek .now').textContent) && /part-3/.test(document.querySelector('#feed').textContent)");
+    assert.deepEqual([await p.evaluate("shut"), (await peek()).title], [0, "Count the crates again"], "it never closed, and it has the name of what it shows");
+    // gone from the disk: no clock runs for it, and what was read stays
+    fs.rmSync(path.join(root, "orchard", ".cross-review", "sessions", "review-impl-20261222-005"), { recursive: true });
+    await p.waitFor("document.querySelector('#peek .now').textContent === 'Not in the list now'");
+    await nap(1200);
+    assert.deepEqual([await peek(), /part-3/.test((await rows()).join())], [{ open: true, title: "Count the crates again", now: "Not in the list now", spins: false }, true]);
+    crates(5);
+    await p.waitFor("/^Working/.test(document.querySelector('#peek .now').textContent)");
+    await p.evaluate("window.slow = 0");
+    // closed with the key: the keyboard is where it was, also when that button was drawn anew
+    await p.evaluate("document.querySelector('#peek .close').focus()");
+    await key1("Escape");
+    assert.deepEqual([(await peek()).open, await p.evaluate("document.activeElement.dataset.peek")], [false, CRATES]);
+    // its button lives a moment longer than the session: a click then opens nothing, and breaks nothing
+    await p.evaluate(`(e => { e.dataset.peek = 'orchard/gone'; e.click(); e.dataset.peek = '${CRATES}'; })(document.querySelector('${PEEK}'))`);
+    assert.equal((await peek()).open, false);
+    await clean("a click on one that is gone");
+    // one that cannot be read says so, and is asked for again
+    await p.evaluate("window.real = fetch; window.fetch = async () => ({ ok: false })");
+    const OLD = '.thread[data-peek="harbor-app/review-impl-20261222-001"]';
+    await click(OLD);
+    await p.waitFor("document.querySelector('#peek .now').textContent === 'This session cannot be read.'");
+    await p.evaluate("window.fetch = real");
+    await click(OLD);
+    await p.waitFor("/returned the result/.test(document.querySelector('#feed').textContent)");
+    await click("#peek .close");
+    // Full thread, pressed while the keyboard was elsewhere: that is where the popup gives it back
+    await click(PEEK);
+    await p.evaluate("document.querySelector('#folder').focus()");
+    await click("#peek [data-open]");
+    await p.waitFor("/Count the crates/.test(document.querySelector('#popup iframe')?.contentDocument?.querySelector('#d-title')?.textContent)", 15000);
+    assert.equal(await streams(), 0);
+    await p.evaluate("document.querySelector('#popup .close').focus()");
+    await key1("Escape");
+    await p.waitFor("!document.querySelector('#popup').open && document.querySelector('#pill').textContent === 'Live'");
+    assert.deepEqual([(await peek()).open, await p.evaluate("document.activeElement.textContent"), await streams()], [true, "Full thread", 1]);
+    // all of it in one go: a wider card, the thread going on, only what runs, the whole thread and back; the width stays and the news goes on
+    await click("#peek .close");
+    crates(19); // more than the small card has room for: it opens at the end of it, and stays there
+    await p.waitFor(`/part-18/.test(document.querySelector('.session[data-s="${CRATES}"] .act').textContent)`);
+    await click('[data-zoom="0"]');
+    const wider = await pull(60);
+    assert.ok(wider > 340);
+    await click(PEEK);
+    await nap(200);
+    assert.deepEqual([await widths(), await p.evaluate(end)], [[wider], true]);
+    crates(20);
+    await p.waitFor("/part-19/.test(document.querySelector('#feed').lastElementChild.textContent)");
+    await click("#running");
+    await click("#peek [data-open]");
+    await p.waitFor("/Count the crates/.test(document.querySelector('#popup iframe')?.contentDocument?.querySelector('#d-title')?.textContent)", 15000);
+    await click("#popup .close");
+    await p.waitFor("!document.querySelector('#popup').open && document.querySelector('#pill').textContent === 'Live'");
+    crates(23);
+    await p.waitFor(`[document.querySelector('#feed').lastElementChild, document.querySelector('.session[data-s="${CRATES}"] .act')].every(e => /part-22/.test(e.textContent))`);
+    assert.deepEqual([await widths(), (await peek()).open, await streams()], [[wider], true, 1]);
+    await click("#running");
+    // every size and both looks: the map is as large as without it, its buttons are at hand and the list has room
+    for (const [w, h] of [[1440, 860], [1186, 662], [820, 1000], [900, 480], [844, 390], [390, 844]]) {
+      await size(w, h);
+      await nap(250);
+      const open = await rect("#map");
+      await click("#peek .close");
+      await nap(150);
+      if (w > 760) assert.deepEqual(await rect("#map"), open, `${w}: the map keeps its size`);
+      await click(PEEK);
+      await nap(150);
+      await clean(`peek ${w}`);
+      const [card, full1, close, feed] = [await rect("#peek"), await rect("#peek [data-open]"), await rect("#peek .close"), await rect("#feed")];
+      assert.ok([full1, close].every(b => b.t >= card.t && b.b <= Math.min(card.b, h) && b.r <= card.r), `${w}x${h}: its buttons are in sight`);
+      assert.ok(feed.h >= 60, `${w}x${h}: room for the list, ${feed.h}`);
+      await p.evaluate("document.querySelector('#peek').scrollTop = 9999");
+      assert.ok((await rect("#feed")).b <= (await rect("#peek")).b + 1, `${w}x${h}: the list can be reached`);
+      if (w > 760) assert.ok((await rect("#peek")).l >= (await rect("#map")).r - 1 || (await rect("#peek")).t >= (await rect("#map")).b - 1, `${w}: not on the map`);
+      else {
+        await p.evaluate("scrollTo(0, 1e6)");
+        assert.ok(await p.evaluate("document.querySelector('.entry:last-of-type').getBoundingClientRect().bottom <= document.querySelector('#peek').getBoundingClientRect().top || document.querySelector('#log').getBoundingClientRect().bottom <= document.querySelector('#peek').getBoundingClientRect().top"), "the end of the page can be reached");
+        await p.evaluate("scrollTo(0, 0)");
+        for (const q of [".session", ".thread", "#all"]) assert.ok(await p.evaluate(`(e => { e.focus(); return e.getBoundingClientRect().bottom <= document.querySelector('#peek').getBoundingClientRect().top; })([...document.querySelectorAll('${q}')].at(-1))`), `${q} is not under the card`);
+        await p.evaluate("scrollTo(0, 0)");
+      }
+      for (const _ of [1, 2]) { await shot(`peek-${await p.evaluate("document.documentElement.dataset.theme")}-${w}`); await click("#theme"); }
+    }
+    await click("#peek .close");
+    fs.rmSync(path.join(root, "orchard", ".cross-review", "sessions", "review-impl-20261222-005"), { recursive: true });
+    fs.rmSync(path.join(root, "harbor-app", ".cross-review", "sessions", "review-impl-20261222-002"), { recursive: true });
+    await p.waitFor(`!document.querySelector('${PEEK}')`);
+  }
+
+  // ---------- the popup: a thread and the list, on the shipped pages in the map's look ----------
   const inside = expr => p.evaluate(`(w => { const { document, location, getComputedStyle, innerWidth, errs } = w; return ${expr}; })(document.querySelector('#popup iframe').contentWindow)`);
   const until = expr => p.waitFor(`(w => { const { document, location, getComputedStyle, innerWidth, errs } = w; return ${expr}; })(document.querySelector('#popup iframe').contentWindow)`, 15000);
   const press = async q => { await p.evaluate(`(e => { e.focus(); e.click(); })(document.querySelector(${JSON.stringify(q)}))`); };
-  const key = async k => { for (const type of ["keyDown", "keyUp"]) await p.call("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27 }[k] }); };
+  const key = async k => { for (const type of ["keyDown", "keyUp"]) await p.call("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27, ArrowLeft: 37, ArrowRight: 39 }[k] }); };
+  const FULL = "#peek [data-open]", full = async q => { await press(q); await press(FULL); }; // from the small card to the whole thread
   const closed = "!document.querySelector('#popup').open && !document.querySelector('#popup iframe')";
   const boards = () => p.evaluate("[...streams].filter(s => s.readyState !== 2).length");
-  const focused = () => p.evaluate("document.activeElement.dataset.open || document.activeElement.tagName");
+  const focused = () => p.evaluate("document.activeElement.dataset.open || document.activeElement.dataset.peek || document.activeElement.tagName");
   const open = (ws, id) => `#/s/${encodeURIComponent(ws)}/${id}`;
   await size(1440, 860);
   await click("#theme");
   const pear = more => put("services/pear-api", "review-impl-20261222-001", { title: "Pear prices in one call", caller: CX, ago: 300, rounds: [{ status: "completed", started: now - 290, elapsed: 100, acts: acts(3), review: issue(1) + issue(2) + verdict("REVISE", "Two gaps.") }], ...more });
   pear();
-  const PEAR = open("services/pear-api", "review-impl-20261222-001"), THREAD = `.thread[data-open="${PEAR}"]`;
+  const PEAR = open("services/pear-api", "review-impl-20261222-001"), THREAD = '.thread[data-peek="services/pear-api/review-impl-20261222-001"]';
   await p.waitFor(`document.querySelector('${THREAD}')`, 20000);
   const steps = await p.evaluate("history.length");
   const approvedOnce = { status: "completed", started: now - 86400 * 9, elapsed: 20, review: verdict("APPROVE", "Fine.") };
   // from the card of a session nobody picked: its own thread, and the page stays
   const shownOne = await p.evaluate("document.querySelector('.session.on').dataset.s");
-  await press(THREAD);
+  await full(THREAD);
   await until("document.querySelector('#d-title').textContent === 'Pear prices in one call' && document.querySelectorAll('#thread .finding').length === 2");
   assert.deepEqual([await p.evaluate("location.pathname"), await inside("location.pathname"), await boards()], ["/v3/", "/v1/v3", 0], "the map's stream rests: a browser has six for one address");
   assert.equal(await p.evaluate("document.querySelector('.session.on').dataset.s"), shownOne);
@@ -252,11 +529,11 @@ try {
   assert.deepEqual([await focused(), await boards()], [PEAR, 1]);
 
   // closed, opened and closed in one breath: one frame, one stream, never two
-  await p.evaluate(`(() => { const o = document.querySelector('${THREAD}'), x = document.querySelector('#popup .close'); o.click(); x.click(); o.click(); })()`);
+  await p.evaluate(`(() => { const o = document.querySelector('${FULL}'), x = document.querySelector('#popup .close'); o.click(); x.click(); o.click(); })()`);
   await until("document.querySelector('#thread .m')");
   await nap(300);
   assert.deepEqual([await p.evaluate("document.querySelectorAll('#popup iframe').length"), await boards(), await p.evaluate("document.querySelector('#pill').textContent")], [1, 0, "Paused"]);
-  await p.evaluate(`(() => { const o = document.querySelector('${THREAD}'), x = document.querySelector('#popup .close'); x.click(); o.click(); x.click(); })()`);
+  await p.evaluate(`(() => { const o = document.querySelector('${FULL}'), x = document.querySelector('#popup .close'); x.click(); o.click(); x.click(); })()`);
   await p.waitFor(`${closed} && document.querySelector('#pill').textContent === 'Live'`);
   await nap(300);
   assert.deepEqual([await p.evaluate("document.querySelectorAll('#popup iframe').length"), await boards()], [0, 1]);
@@ -264,7 +541,7 @@ try {
   // what happened meanwhile is on the map, but does not fly in late; the keyboard stays with the session though the panel was drawn anew
   await click(CART);
   await p.evaluate("window.slow = 200; window.flew = 0; new MutationObserver(l => { flew += l.flatMap(m => [...m.addedNodes]).filter(e => e.classList?.contains('fly')).length; }).observe(document.querySelector('#world'), { childList: true })");
-  await press(".issues [data-open]");
+  await full(".issues [data-peek]");
   await until("document.querySelector('#d-title').textContent === 'Move the cart to the new checkout'");
   const r2 = { status: "completed", started: now - 250, elapsed: 200, review: issue(8) + verdict("REVISE", "One is left.") }, again = [fixes, "## FIXED_ITEMS\nISSUE-8: fixed\n"];
   fs.rmSync(path.join(root, "shop-web", ".cross-review", "sessions", "review-impl-20261222-001", "final.txt")); // as the runner does when a round starts
@@ -278,16 +555,18 @@ try {
   await p.waitFor("flew > 0");
   assert.match(await p.evaluate(`document.querySelector('${CART} .now').textContent`), /^(Answering|Reading the answer) \d+:\d\d$/);
 
-  // the map kept to what runs, and the session it was opened from ended: the keyboard goes to the list's button
+  // the map kept to what runs, and the session it was opened from ended: closing the small card sends the keyboard to the list's button
   await click("#running");
-  await press(THREAD);
+  await full(THREAD);
   await until("document.querySelector('#thread .m')");
   pear({ meta: "APPROVE", state: { ended_at: now - 100, end_outcome: "finalized" }, rounds: [{ status: "completed", started: now - 290, elapsed: 100, review: verdict("APPROVE", "Fine.") }] });
   await until("document.querySelector('#status').classList.contains('approve')");
   for (const type of ["mousePressed", "mouseReleased"]) await p.call("Input.dispatchMouseEvent", { type, x: 4, y: 400, button: "left", clickCount: 1 }); // beside the popup
   await p.waitFor(`${closed} && !document.querySelector('${THREAD}')`);
   await nap(500);
-  assert.equal(await focused(), "#/");
+  assert.equal(await focused(), PEAR, "the small card is still there");
+  await key("Escape");
+  assert.deepEqual([await focused(), await p.evaluate("document.querySelector('#peek').hidden")], ["#/", true]);
   await click("#running");
 
   // both pages in both looks, on every width, with words that have no place to break
@@ -296,7 +575,7 @@ try {
   writeSession(SESSIONS, "review-impl-20261222-009", { skill: "review-impl", mode: "branch", created: now - 200, state: { caller: CC, model: "gpt-6.3-astra", effort: "xhigh" },
     inputs: [`BASE_BRANCH: feat/${LONG}\n\n## USER_REQUEST\nMove ${LONG}\n\n| Point | Source | Tried |\n|---|---|---|\n| ${LONG} | ${LONG} | both sides |\n`, `## FIXED_ITEMS\nISSUE-1: ${LONG} — fixed\n`],
     rounds: [{ status: "completed", started: now - 190, elapsed: 50, review: issue(1).replace("Invented.", LONG) + verdict("REVISE", LONG) }, { status: "completed", started: now - 90, elapsed: 50, review: issue(1) + verdict("REVISE", "Again.") }] });
-  const WIDE = `.thread[data-open="${open("harbor-app", "review-impl-20261222-009")}"]`;
+  const WIDE = '.thread[data-peek="harbor-app/review-impl-20261222-009"]';
   await p.waitFor(`document.querySelector('${WIDE}')`, 20000);
   const light = () => inside("getComputedStyle(document.body).backgroundColor.match(/\\d+/g).slice(0, 3).every(c => c > 200)");
   for (const [w, h] of [[1440, 860], [1186, 662], [820, 1000], [390, 844]]) {
@@ -304,7 +583,7 @@ try {
     for (const look of ["dark", "light"]) {
       assert.equal(await p.evaluate("document.documentElement.dataset.theme"), look);
       for (const [name, from, ready] of [["list", '#all', "document.querySelector('#history tr[data-go]')"], ["thread", WIDE, "document.querySelector('#thread .finding')"]]) {
-        await press(from);
+        await (name === "list" ? press : full)(from);
         await until(ready);
         await nap(100);
         assert.equal(await light(), look === "light", `${name} ${w}: the ${look} look`);
@@ -322,6 +601,7 @@ try {
     }
     await clean(`popup ${w}`);
   }
+  await click("#peek .close");
 
   // ---------- Settings: the shipped page in the popup ----------
   assert.deepEqual([lists, /read only/.test(await p.evaluate("document.querySelector('#where').textContent"))], [0, false], "no thread or list asked a reviewer for its models");
@@ -669,7 +949,9 @@ try {
           // two sessions of one number: the one picked is picked, and its own thread opens
           await p.evaluate("[...document.querySelectorAll('.session')].find(e => /Cart in the repository/.test(e.textContent)).click()");
           assert.deepEqual(await texts(".session.on b"), ["Cart in the repository"]);
-          await click(".issues [data-open]");
+          await click(".issues [data-peek]");
+          assert.match(await p.evaluate("document.querySelector('#peek').textContent"), /Cart in the repository/);
+          await click("#peek [data-open]");
           await p.waitFor("/Cart in the repository/.test(document.querySelector('#popup iframe')?.contentDocument?.body?.innerText)", 15000);
           await p.evaluate("document.querySelector('#popup').close()");
           await p.waitFor("document.querySelector('#pill').textContent === 'Live'"); // it listens again
