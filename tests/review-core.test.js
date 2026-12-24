@@ -932,11 +932,12 @@ test("end records ended_at and outcome; a later reply clears them", async () => 
   await endSession(rev.session_dir);
 });
 
-test("CLI begin stores no caller outside Codex, Antigravity and Devin", () => {
+test("CLI begin stores no caller outside Codex, Antigravity, Claude Code and Devin", () => {
   setCodexOutput("### VERDICT\n- Status: APPROVE\n");
   const env = { ...process.env };
   delete env.CODEX_THREAD_ID;
   delete env.ANTIGRAVITY_CONVERSATION_ID;
+  delete env.CLAUDECODE;
   delete env.__CFBundleIdentifier;
   const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
     input: inputFor("review-plan", "nc"), encoding: "utf8", env,
@@ -947,7 +948,9 @@ test("CLI begin stores no caller outside Codex, Antigravity and Devin", () => {
 
 test("CLI begin from a Codex shell (Codex App, Codex CLI) stores Codex as caller", () => {
   setCodexOutput("### VERDICT\n- Status: APPROVE\n");
-  const env = { ...process.env, CODEX_THREAD_ID: "t-1", CODEX_VERSION: "0.173.0" };
+  const env = { ...process.env, CODEX_THREAD_ID: "t-1", CODEX_VERSION: "0.173.0", CLAUDECODE: "1" };
+  delete env.ANTIGRAVITY_CONVERSATION_ID;
+  delete env.__CFBundleIdentifier;
   const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
     input: inputFor("review-plan", "cx"), encoding: "utf8", env,
   }));
@@ -957,8 +960,9 @@ test("CLI begin from a Codex shell (Codex App, Codex CLI) stores Codex as caller
 
 test("CLI begin from an Antigravity shell stores Antigravity as caller", () => {
   setCodexOutput("### VERDICT\n- Status: APPROVE\n");
-  const env = { ...process.env, ANTIGRAVITY_CONVERSATION_ID: "c-1" };
+  const env = { ...process.env, ANTIGRAVITY_CONVERSATION_ID: "c-1", CLAUDECODE: "1" };
   delete env.CODEX_THREAD_ID;
+  delete env.__CFBundleIdentifier;
   const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
     input: inputFor("review-plan", "ag"), encoding: "utf8", env,
   }));
@@ -966,9 +970,23 @@ test("CLI begin from an Antigravity shell stores Antigravity as caller", () => {
   execFileSync(process.execPath, [RUNNER, "end", begun.session_dir], { encoding: "utf8" });
 });
 
+for (const [where, bundle] of [["Terminal", "com.apple.Terminal"], ["Devin's terminal", "com.exafunction.windsurf"]]) {
+  test(`CLI begin from Claude Code in ${where} stores Claude Code as caller`, () => {
+    setCodexOutput("### VERDICT\n- Status: APPROVE\n");
+    const env = { ...process.env, CLAUDECODE: "1", __CFBundleIdentifier: bundle };
+    delete env.CODEX_THREAD_ID;
+    delete env.ANTIGRAVITY_CONVERSATION_ID;
+    const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {
+      input: inputFor("review-plan", "cc"), encoding: "utf8", env,
+    }));
+    assert.deepEqual(readJson(path.join(begun.session_dir, "state.json")).caller, { name: "claude-code", title: "Claude Code" });
+    execFileSync(process.execPath, [RUNNER, "end", begun.session_dir], { encoding: "utf8" });
+  });
+}
+
 test("CLI begin from a Devin shell stores Devin as caller", () => {
   setCodexOutput("### VERDICT\n- Status: APPROVE\n");
-  const env = { ...process.env, __CFBundleIdentifier: "com.exafunction.windsurf" };
+  const env = { ...process.env, CLAUDECODE: "0", __CFBundleIdentifier: "com.exafunction.windsurf" };
   delete env.CODEX_THREAD_ID;
   delete env.ANTIGRAVITY_CONVERSATION_ID;
   const begun = JSON.parse(execFileSync(process.execPath, [RUNNER, "begin", "--skill", "review-plan", "--input", "-", "--working-dir", workDir], {

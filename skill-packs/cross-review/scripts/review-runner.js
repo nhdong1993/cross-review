@@ -2042,11 +2042,14 @@ function cmdBegin(argv) {
       skillsDir: values["skills-dir"],
       // Codex (App and CLI) gives its shells CODEX_THREAD_ID; the CLI fallback has no MCP clientInfo, so record the
       // name Codex sends over MCP and the dashboard keeps one Codex identity (chip, avatar, settings row)
-      // shortcut: a Claude Code started inside a Codex shell inherits it and shows as Codex, check its own env first if that happens
+      // shortcut: a Claude Code started inside a Codex or Antigravity shell inherits its marker and shows as that agent; markers
+      // cannot tell which is the inner one, since a codex exec run by Claude Code has both too, so read the process tree if it matters
       // Antigravity gives its agents' shells ANTIGRAVITY_CONVERSATION_ID; its agents fall back to the CLI when it drops
       // their MCP tool (swarm agents have none, long conversations lose call_mcp_tool), so record its MCP client name too
       caller: process.env.CODEX_THREAD_ID ? { name: "codex-mcp-client", title: "Codex", ...(process.env.CODEX_VERSION ? { version: process.env.CODEX_VERSION } : {}) }
         : process.env.ANTIGRAVITY_CONVERSATION_ID ? { name: "antigravity-client", title: "Antigravity" }
+        // Claude Code sets CLAUDECODE=1 in every shell it starts; before Devin, whose bundle id a Claude Code in its terminal inherits
+        : process.env.CLAUDECODE === "1" ? { name: "claude-code", title: "Claude Code" }
         // Devin Desktop's agent shells carry no marker that survives its shell integration, so use the bundle id macOS gives
         // every process the app starts (Devin.app is Windsurf renamed and keeps its id; Windsurf shows as Devin too)
         // shortcut: a CLI started in Devin's own terminal also shows as Devin, and the MCP name is a guess; fix once a real session shows both
