@@ -18,6 +18,12 @@ const shots = process.argv[2] === "--shots" ? process.argv[3] : null;
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dash-v3-ui-")));
 process.env.HOME = process.env.USERPROFILE = path.join(tmp, "home");
 fs.mkdirSync(process.env.HOME);
+const agents = process.env.CROSS_REVIEW_AGENTS_DIR = path.join(tmp, "agents"); // Settings → Testing writes there
+fs.mkdirSync(path.join(agents, "run", "test-slot.d"), { recursive: true });
+fs.writeFileSync(path.join(agents, "run", "test-slot.lock"), "");
+// a folder outside the root with a review open now, its repository known from the archive
+const FAR = path.join(tmp, "far # %é"), closedKey = "00000000-0000-4000-8000-000000000001";
+fs.mkdirSync(path.join(process.env.HOME, ".cross-review", "history"), { recursive: true });
 
 const now = Math.floor(Date.now() / 1000), root = path.join(tmp, "work"), pid = process.pid;
 const CC = { name: "claude-code", title: "Claude Code" }, CX = { name: "codex-mcp-client", title: "Codex" };
@@ -41,7 +47,9 @@ let d, d2, chrome;
 try {
   let queued = { error: false, runs: [{ label: "node --test", where: "shop-web", running: true, since: now - 20 }], today: 24, more: false, failed: 6, ended: [] };
   const queue = () => queued;
-  d = await startV2({ root, tickMs: 200, queue });
+  let lists = 0; // how often a reviewer was asked for its models
+  const slugs = ["gpt-6.3-astra", "gpt-6.3-terra"], desk = { catalogs: { codex: { listModels: async () => (lists++, slugs.map(slug => ({ slug, name: slug, efforts: ["low", "high", "xhigh"], defaultEffort: "high" }))), defaultModel: () => slugs[0], cliInfo: () => ({ version: "9.9.9", loggedIn: true }) } }, latestVersion: async () => "99.0.0" };
+  d = await startV2({ root, tickMs: 200, queue, desk });
   chrome = await launchChrome(bin, path.join(tmp, "chrome"));
   let p = await chrome.newPage(1440, 860);
   const watch = page => page.call("Page.addScriptToEvaluateOnNewDocument", { source: "window.errs=[];addEventListener('error',e=>errs.push(e.message));addEventListener('unhandledrejection',e=>errs.push(String(e.reason)));addEventListener('securitypolicyviolation',e=>errs.push('csp '+e.violatedDirective));"
@@ -206,6 +214,7 @@ try {
   const PEAR = open("services/pear-api", "review-impl-20261222-001"), THREAD = `.thread[data-open="${PEAR}"]`;
   await p.waitFor(`document.querySelector('${THREAD}')`, 20000);
   const steps = await p.evaluate("history.length");
+  const approvedOnce = { status: "completed", started: now - 86400 * 9, elapsed: 20, review: verdict("APPROVE", "Fine.") };
   // from the card of a session nobody picked: its own thread, and the page stays
   const shownOne = await p.evaluate("document.querySelector('.session.on').dataset.s");
   await press(THREAD);
@@ -308,6 +317,191 @@ try {
       await click("#theme");
     }
     await clean(`popup ${w}`);
+  }
+
+  // ---------- Settings: the shipped page in the popup ----------
+  assert.deepEqual([lists, /read only/.test(await p.evaluate("document.querySelector('#where').textContent"))], [0, false], "no thread or list asked a reviewer for its models");
+  await size(1440, 860);
+  const conf = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, ".cross-review", "config.json"), "utf8")); } catch { return {}; } };
+  const HOME = process.env.HOME, SHOP = path.join(root, "shop-web"), GEAR = '#settings-open';
+  const pick = (q, v) => `(e => { e.focus(); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event("change", { bubbles: true })); })(document.querySelector(${JSON.stringify(q)}))`;
+  const type = (q, v) => `(e => { e.focus(); e.value = ''; })(document.querySelector(${JSON.stringify(q)})), ${JSON.stringify(v)}`;
+  const typed = async (q, v) => { await p.evaluate("document.querySelector('#popup iframe').focus()"); await inside(type(q, v)); await p.call("Input.insertText", { text: v }); };
+  const banner = () => inside("document.querySelector('#save-state').className");
+  const ready = "document.querySelector('#settings.on') && document.querySelector('#explain').textContent && document.querySelector('#f-model-set').options.length";
+  // the page's saves wait until they are let go, or come back refused
+  const hold = "(w => { const real = w.fetch; w.held = []; w.fetch = (u, o) => o?.method === 'POST' ? new Promise(r => w.held.push(r)).then(no => no ? new w.Response(JSON.stringify({ error: no }), { status: 400 }) : real(u, o)) : real(u, o); })(document.defaultView)";
+  const letGo = no => inside(`document.defaultView.held.shift()(${no ? JSON.stringify(no) : ""})`);
+  const heldNow = n => until(`document.defaultView.held.length === ${n}`);
+  const enter = async () => { await press(GEAR); await until(ready); };
+  const ways = {
+    cross: () => p.evaluate("document.querySelector('#popup .close').click()"),
+    "Escape inside": async () => { await p.evaluate("document.querySelector('#popup iframe').focus()"); await key("Escape"); },
+    "Escape outside": async () => { await p.evaluate("document.querySelector('#popup .close').focus()"); await key("Escape"); },
+    beside: async () => { for (const type of ["mousePressed", "mouseReleased"]) await p.call("Input.dispatchMouseEvent", { type, x: 4, y: 400, button: "left", clickCount: 1 }); },
+    "the system": () => p.evaluate("document.querySelector('#popup').requestClose()"),
+  };
+  const isOpen = () => p.evaluate("document.querySelector('#popup').open");
+
+  // the plain way: a global value, one of a workspace outside the root, and back on the map with the keyboard where it was
+  put(".", "review-impl-20261222-001", { at: FAR, title: "Reviewed elsewhere", state: { pid }, ago: 100, rounds: [{ status: "running", started: now - 90, elapsed: 0, acts: [] }] });
+  fs.writeFileSync(path.join(HOME, ".cross-review", "history", `${closedKey}.json`), JSON.stringify({ v: 1, history_key: closedKey, id: "review-impl-20261015-901", skill: "review-impl", workspace: FAR, title: "Closed.", state: "approve", rounds: 1, issues: "", issueCount: 0, model: null, reviewer: "codex", reviewerSeconds: 9, createdAt: now - 9000, endedAt: now - 8900 }));
+  await p.waitFor("/Reviewed elsewhere/.test(document.querySelector('#world').textContent)", 20000);
+  await enter();
+  assert.deepEqual(await inside("[location.pathname, [...document.querySelectorAll('#avatars-block, .top, footer')].some(e => e.getClientRects().length), document.querySelector('#update-help').textContent.length > 0, document.querySelector('#f-ts-jobs').value]"), ["/v1/settings", false, true, "2"]);
+  const backs = await p.evaluate("history.length");
+  await inside(pick("#f-reviewer-set", "claude"));
+  await until("document.querySelector('#save-state').classList.contains('saved')");
+  assert.deepEqual(conf(HOME), { reviewer: "claude" });
+  await inside(pick("#ws", FAR));
+  await until(`decodeURIComponent(location.hash) === '#/settings/${FAR}' && document.querySelector('#explain').textContent.includes('far # %é')`);
+  await inside(pick("#f-effort-set", "low"));
+  await until("document.querySelector('#save-state').classList.contains('saved')");
+  await ways["Escape inside"]();
+  await p.waitFor(`${closed} && document.querySelector('#pill').textContent === 'Live'`);
+  assert.deepEqual([conf(HOME), conf(FAR), await p.evaluate("document.activeElement.id"), await p.evaluate("history.length"), lists > 0], [{ reviewer: "claude" }, { reviewers: { claude: { effort: "low" } } }, "settings-open", backs, true]);
+
+  fs.rmSync(path.join(HOME, ".cross-review", "history", `${closedKey}.json`)); // the maps below have folders of their own
+
+  // whichever way it is closed: what is typed is saved first, and nothing more can be typed meanwhile
+  let wait = 20;
+  for (const [way, go] of Object.entries(ways)) {
+    await enter();
+    await inside(hold);
+    await typed("#f-ts-wait", String(++wait));
+    await go();
+    await heldNow(1);
+    await go(); // impatient
+    await nap(150);
+    assert.deepEqual([await isOpen(), await inside("document.querySelector('.form').closest('[inert]') !== null || document.querySelector('.form').inert"), await inside("document.querySelector('#save-state').closest('[inert]')")], [true, true, null], `${way}: waits for the save`);
+    await letGo();
+    await p.waitFor(closed);
+    assert.match(fs.readFileSync(path.join(agents, "test-slot.conf"), "utf8"), new RegExp(`^TEST_SLOT_WAIT=${wait}$`, "m"), way);
+  }
+  // refused: it stays, says why, can be edited again; closing once more lets it go
+  for (const [way, go] of Object.entries(ways)) {
+    await enter();
+    await inside(hold);
+    await inside(pick("#f-showplans", "on"));
+    await go();
+    await heldNow(1);
+    await letGo("Invented refusal.");
+    await until("document.querySelector('#save-state').classList.contains('failed')");
+    await nap(150);
+    assert.deepEqual([await isOpen(), await inside("/Invented refusal/.test(document.querySelector('#save-state').textContent)"), await inside("document.querySelectorAll('[inert]').length")], [true, true, 0], `${way}: stays with the reason`);
+    await go();
+    await p.waitFor(closed);
+  }
+  assert.equal(conf(HOME).open_plans, undefined);
+
+  // another level while a save is on its way: it waits, then what is changed next goes to the level that shows
+  await enter();
+  await inside(hold);
+  await inside(pick("#f-reviewer-set", "agy"));
+  await inside(pick("#ws", SHOP));
+  await nap(150);
+  assert.deepEqual(await inside("[location.hash, document.querySelector('.form').inert]"), ["#/settings", true]);
+  await letGo();
+  await until(`decodeURIComponent(location.hash) === '#/settings/${SHOP}' && document.querySelector('input[value=workspace]').checked && !document.querySelector('.form').inert`);
+  await until(ready);
+  await inside(pick("#f-follow", "off"));
+  await heldNow(1);
+  await letGo();
+  await until("document.querySelector('#save-state').classList.contains('saved')");
+  assert.deepEqual([conf(HOME), conf(SHOP)], [{ reviewer: "agy" }, { open_dashboard: false }]);
+  // refused before the click on the other level even lands: still here, still what was typed; the second click goes
+  const TO_GLOBAL = "document.querySelector('input[name=scope][value=global]').click()";
+  await inside(pick("#f-showplans", "on"));
+  await heldNow(1);
+  await letGo("Invented refusal.");
+  await until("document.querySelector('#save-state').classList.contains('failed')");
+  await inside(TO_GLOBAL);
+  await nap(150);
+  assert.deepEqual(await inside("[decodeURIComponent(location.hash), document.querySelector('input[value=workspace]').checked, document.querySelector('#ws').value, document.querySelector('#f-showplans').value]"), [`#/settings/${SHOP}`, true, SHOP, "on"]);
+  await inside(TO_GLOBAL);
+  await until("location.hash === '#/settings' && document.querySelector('input[value=global]').checked");
+  assert.equal(await p.evaluate("history.length"), backs);
+  await ways.cross();
+  await nap(150);
+  if (await isOpen()) await ways.cross();
+  await p.waitFor(closed);
+
+  // a warning beside a save that worked is read before it goes, also when the page, which reads the files again after a
+  // step, clears it: just before the way out, or just after it was held
+  fs.writeFileSync(path.join(SHOP, ".cross-review", ".gitignore"), "*\n!mine\n");
+  await size(390, 844);
+  const lateGet = async () => { await until("document.defaultView.late"); await inside("(w => { const go = w.late; w.late = null; go(); })(document.defaultView)"); };
+  const cleared = "!document.querySelector('#plans-warn').textContent";
+  const inSight = "(e => /edited by hand/.test(e.textContent) && getComputedStyle(e).opacity === '1' && e.getBoundingClientRect().left >= 0 && e.getBoundingClientRect().bottom <= innerHeight)(document.querySelector('#save-state'))";
+  for (const [order, value] of [["before", "on"], ["after", "off"]]) {
+    await enter();
+    await inside("(w => { const real = w.fetch; w.fetch = (u, o) => u === '/api/settings' && !o ? new Promise(r => { w.late = r; }).then(() => real(u)) : real(u, o); })(document.defaultView)");
+    await inside(pick("#ws", SHOP));
+    await until("document.querySelector('#explain').textContent.includes('shop-web')");
+    await inside(pick("#f-plans", value));
+    await until("document.querySelector('#plans-warn').textContent && document.querySelector('#save-state').classList.contains('saved')");
+    const again = async () => { await lateGet(); await lateGet(); await until(cleared); }; // asked twice, since a save came in between
+    if (order === "before") await again();
+    await ways.cross();
+    if (order === "after") await again();
+    await until(inSight);
+    await nap(2700); // past the time a "Saved" shows
+    assert.deepEqual([await isOpen(), await inside(inSight)], [true, true], `cleared ${order}: held, with the reason in sight`);
+    await shot("popup-settings-held");
+    // it lies over no button at the end of the page, and one line for each of many folders scrolls inside it
+    for (const lines of [1, 27]) {
+      await inside(`document.querySelector('#save-state').textContent = Array(${lines}).fill('.cross-review/.gitignore of shop-web was edited by hand; it was not changed.').join('\\n')`);
+      await inside("document.defaultView.scrollTo(0, 1e6)");
+      assert.deepEqual(await inside("(b => [b.top >= 0, b.bottom <= innerHeight, ...[...document.querySelectorAll('.actions > *')].filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect().bottom <= b.top)])(document.querySelector('#save-state').getBoundingClientRect())"), [true, true, true, true], `${lines} lines: in sight, over no button`);
+      assert.equal(await inside("(e => e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY === 'auto' && getComputedStyle(e).pointerEvents === 'auto')(document.querySelector('#save-state'))"), lines > 1);
+    }
+    await ways.cross();
+    await p.waitFor(closed);
+  }
+  await size(1440, 860);
+
+  // nothing to click before the settings are there, and a failure to load them is said
+  await p.call("Page.addScriptToEvaluateOnNewDocument", { source: "if (location.pathname === '/v1/settings') { const real = fetch; window.fetch = (u, o) => u === '/api/settings' && parent.stuck ? new Promise(r => { parent.free = () => r(new Response('', { status: 500 })); }) : real(u, o); }" });
+  await p.evaluate("window.stuck = true");
+  await press(GEAR);
+  await p.waitFor("window.free");
+  assert.deepEqual(await inside("[...document.querySelectorAll('#settings :is(input, select, button, a, summary)')].filter(e => e.getClientRects().length).length"), 0);
+  assert.match(await inside("getComputedStyle(document.querySelector('#explain'), '::before').content"), /Loading/);
+  await p.evaluate("free(); window.stuck = false");
+  await until("/could not be loaded/.test(document.querySelector('#settings-error').textContent)");
+  assert.equal(await inside("[...document.querySelectorAll('#settings :is(input, select, button)')].filter(e => e.getClientRects().length).length"), 0);
+  await ways.cross();
+  await p.waitFor(closed);
+
+  // every width, both looks, both levels
+  writeSession(path.join(root, "a-folder-with-a-name-that-goes-on-and-on-without-a-stop-anywhere", ".cross-review", "sessions"), "review-impl-20261201-001", { skill: "review-impl", mode: "working-tree", created: now - 86400 * 9, inputs: ["## USER_REQUEST\nLong.\n"], state: { caller: CC, ended_at: now - 86400 * 9 }, meta: "APPROVE", rounds: [approvedOnce] });
+  const MODEL = "enterprise_code_review_instruct_snapshot_20261015";
+  fs.writeFileSync(path.join(HOME, ".cross-review", "config.json"), JSON.stringify({ reviewers: { codex: { model: MODEL, skills: { "review-plan": { model: `${MODEL}_${MODEL}` } } } } }));
+  for (const [w, h] of [[1440, 860], [1186, 662], [820, 1000], [390, 844]]) {
+    await size(w, h);
+    for (const look of ["dark", "light"]) {
+      assert.equal(await p.evaluate("document.documentElement.dataset.theme"), look);
+      await enter();
+      for (const level of ["global", "workspace"]) {
+        if (level === "workspace") { await inside("document.querySelector('input[name=scope][value=workspace]').click()"); await until("/^#.settings.+/.test(location.hash) && document.querySelector('input[value=workspace]').checked"); }
+        await nap(100);
+        assert.equal(await light(), look === "light", `settings ${w}: the ${look} look`);
+        assert.ok(await inside("document.documentElement.scrollWidth <= innerWidth"), `settings ${level} ${w}: no sideways scroll`);
+        assert.match(await inside("getComputedStyle(document.querySelector('#f-follow ~ .help'), '::after').content"), /not on this map/);
+        const tall = await inside("[...new Set([...document.querySelectorAll('#settings :is(select, input:not([type=radio], [type=checkbox], [type=file]), button)')].filter(e => e.getClientRects().length).map(e => Math.round(e.getBoundingClientRect().height)))]");
+        assert.equal(tall.length, 1, `settings ${level} ${w}: fields of one height, not ${tall}`);
+        assert.ok(await inside("[...document.querySelectorAll('#settings button')].every(e => e.scrollHeight <= e.clientHeight + 1)"), `settings ${level} ${w}: the words fit their buttons`);
+        assert.equal(await inside("errs.join()"), "", `settings ${w}: no errors`);
+        await shot(`popup-settings-${level}-${look}-${w}`);
+        await inside("document.querySelector('.actions details').open = true");
+        assert.ok(await inside("[...document.querySelectorAll('#settings *')].filter(e => e.getClientRects().length).every(e => { const b = e.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth; })"), `settings ${level} ${w}: nothing past either edge, the file shown`);
+        if (w <= 820 || w === 1440) { await inside("document.querySelector('.actions').scrollIntoView({ block: 'end' })"); await nap(50); await shot(`popup-settings-${level}-${look}-${w}-end`); }
+      }
+      await key("Escape");
+      await p.waitFor(closed);
+      await click("#theme");
+    }
+    await clean(`settings ${w}`);
   }
   await p.call("Page.close");
 

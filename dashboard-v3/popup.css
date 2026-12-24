@@ -1,4 +1,4 @@
-/* The shipped session pages inside v3's popup: their own layout, v3's colours, type and corners. The shipped stylesheet runs on
+/* The shipped pages inside v3's popup: their own layout, v3's colours, type and corners. The shipped stylesheet runs on
    these variables; what it colours by hand is set below. Dark or light comes from the page around the frame. */
 :root {
   --paper: #fff; --sheet: #f6f7f9; --ink: #17191d; --soft: #444a55; --muted: #667080; --rule: #d9dde4; --rule2: #eceff3;
@@ -38,4 +38,28 @@ select, input[type=text], pre, .act .raw { border-radius: 8px; } th { border-col
   #sessions .sessions tr:not(.empty) td:nth-child(n) { display: block; width: auto; max-width: none; min-width: 0; margin: 0; padding: 0; border: 0; text-align: left; }
   #sessions .sessions td:nth-child(3) { order: -1; flex: 1 0 100%; } .sessions:has(#active) td:nth-child(4) { order: 1; flex: 1 0 100%; }
   #history td:nth-child(4)::before { content: "Rounds "; } #history td:nth-child(5)::before { content: "Issues "; } #history .eff-line { display: inline-block; margin: 0 0 0 6px; }
+}
+
+/* ---------- Settings ---------- */
+#settings { margin: 0 auto; } #settings h1 { padding-right: 50px; }
+/* v3 draws its own faces */
+#avatars-block { display: none !important; }
+/* until they are read there is no form, and what a click would change is not known */
+#settings:has(#explain:empty) > :not(h1, #explain, #settings-error) { display: none; }
+#settings:has(#settings-error:empty) #explain:empty::before { content: "Loading…"; }
+:is(#f-follow, #f-showplans) ~ .help::after { content: " Those pages open in the shipped dashboard, not on this map."; }
+#settings :is(select, input:not([type=radio], [type=checkbox])), #settings button { height: 32px; padding-block: 0; border-radius: 8px; vertical-align: middle; }
+/* a model's name can be one long word */
+.form { grid-template-columns: 180px minmax(0, 1fr); } #settings select { max-width: 100%; } #settings table { table-layout: fixed; } #settings th:nth-child(1) { width: 17%; } #settings th:nth-child(3) { width: 21%; } #settings td { overflow-wrap: anywhere; }
+#clear-ws { flex: none; white-space: nowrap; }
+.actions .push { flex: 1; min-width: 0; overflow-wrap: anywhere; } #preview { overflow-x: auto; }
+/* in sight wherever the form is scrolled to, with a place of its own at its end: it lies over no button there */
+.save-state { position: sticky; bottom: 18px; width: fit-content; max-width: min(520px, 100%); max-height: 40vh; margin: 14px 0 0 auto; overflow-y: auto; border-radius: 8px; white-space: pre-line; overflow-wrap: anywhere; } .save-state:is(.warn, .failed) { display: block; opacity: 1; pointer-events: auto; }
+/* a long folder name takes what room there is */
+.scope { flex-wrap: wrap; row-gap: 8px; } .scope label { min-width: 0; max-width: 100%; } #ws { min-width: 0; flex: 0 1 auto; max-width: 420px; } .explain, .warn-box, #settings .help { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .form { grid-template-columns: minmax(0, 1fr); gap: 4px; } .form > :nth-child(odd) { margin-top: 10px; font-weight: 600; }
+  /* four columns do not fit: a skill, then its fields under it */
+  #settings table, #settings tbody { display: block; } #settings thead { display: none; }
+  #settings tr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 0; border-bottom: 1px solid var(--rule); } #settings td { min-width: 0; max-width: 100%; padding: 0; border: 0; } #settings td:is(:first-child, :last-child) { flex: 1 0 100%; text-align: left; }
 }

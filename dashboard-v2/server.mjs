@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Dashboard v2, a page of its own next to the shipped dashboard: agents at a table, passing tasks and
 // issues to each other. It reads the same session files through the shipped dashboard's scanner and
-// model, and writes nothing: no settings, no discovery file, no history.
+// model, and writes no session, discovery file or history. Only v3's Settings page saves anything, and
+// it is the shipped dashboard's own page and code that do.
 //
 //   node dashboard-v2/server.mjs [--root <dir>] [--port <n>] [--no-open]
 //
 // It shows the folders under the root, and any other with a review open now whose repository is in the
 // archive of closed reviews (~/.cross-review/history): try it on invented data under a temporary HOME.
 //
-// Bound to 127.0.0.1 and guarded like the shipped one: a token per run (link → cookie) and a Host check.
+// Bound to 127.0.0.1 and guarded like the shipped one: a token per run (link → cookie), a Host check, and
+// an Origin check on what saves.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -21,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { activeSessions } from "../skill-packs/cross-review/scripts/lib/active.js";
 import { createListWatcher, openBrowser, startDashboard } from "../skill-packs/cross-review/scripts/lib/dashboard/server.js";
 import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
-import { SCAN_DEPTH, sessionsDir } from "../skill-packs/cross-review/scripts/lib/dashboard/scan.js";
+import { isWorkspace, SCAN_DEPTH, sessionsDir } from "../skill-packs/cross-review/scripts/lib/dashboard/scan.js";
 import { loadHistory, repositoryOf } from "../skill-packs/cross-review/scripts/lib/history.js";
 import { relay, sides } from "./relay.mjs";
 import { testQueue } from "./tests.mjs";
@@ -33,17 +35,21 @@ const COOKIE = "cr2_token";
 const JUST_ENDED_S = 600; // long enough to see the result come back, then it is one of the past
 const RESCAN_MS = 10000;
 const BACKLOG_MAX = 8 * 1024 * 1024;
-// what the shipped session page asks for; anything else it asks (settings, updates) is not found, and it copes
+// what the shipped session page asks for; anything else it asks is not found, and it copes
 const V1_API = ["/api/session", "/api/activity", "/api/prompt", "/api/stream"];
+// what the shipped Settings page asks and saves. Only for that page: the others ask for the settings too, in the
+// background, and the first to ask makes every reviewer CLI list its models
+const SETTINGS = { GET: ["/api/settings", "/api/models", "/api/update"], POST: ["/api/settings", "/api/test-slot", "/api/update/check"] };
+const BODY_MAX = 64 * 1024; // the shipped server's own limit
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
 // the only files the server hands out
 const STATIC = new Map([["/", "index.html"], ...["app.js", "timeline.js", "app.css"].map(f => [`/${f}`, f]),
   ["/v3/", "../dashboard-v3/index.html"], ...["app.js", "app.css", "popup.css", "popup.js"].map(f => [`/v3/${f}`, `../dashboard-v3/${f}`]), // the same sessions as a map
-  ["/icons.js", `${V1}/icons.js`], ["/v1/", `${V1}/index.html`], ["/v1/whole", `${V1}/index.html`], ["/v1/v3", `${V1}/index.html`], ["/v1/embed.css", "embed.css"],
+  ["/icons.js", `${V1}/icons.js`], ["/v1/", `${V1}/index.html`], ["/v1/whole", `${V1}/index.html`], ["/v1/v3", `${V1}/index.html`], ["/v1/settings", `${V1}/index.html`], ["/v1/embed.css", "embed.css"],
   ...fs.readdirSync(path.join(HERE, V1), { recursive: true }).filter(f => TYPES[path.extname(f)]).map(f => [`/v1/${f.split(path.sep).join("/")}`, `${V1}/${f}`]),
   ...fs.readdirSync(path.join(HERE, "avatars")).filter(f => TYPES[path.extname(f)]).map(f => [`/avatars/${f}`, `avatars/${f}`])]);
-const HEADERS = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; img-src 'self' data:", "Referrer-Policy": "no-referrer" };
+const HEADERS = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'", "Referrer-Policy": "no-referrer" };
 
 /** The git folder a checkout shares with its worktrees; null when dir is not a checkout. */
 function commonGitDir(dir) {
@@ -109,8 +115,8 @@ export async function* withoutLists(stream) {
   }
 }
 
-/** now, isAlive, tickMs, idleS and queue are for tests. */
-export async function startV2({ root = process.cwd(), port = 0, now, isAlive, tickMs = 2000, idleS = 60, queue = testQueue } = {}) {
+/** now, isAlive, tickMs, idleS, queue and desk (options of the dashboard behind Settings) are for tests. */
+export async function startV2({ root = process.cwd(), port = 0, now, isAlive, tickMs = 2000, idleS = 60, queue = testQueue, desk = {} } = {}) {
   const watcher = createListWatcher({ root, now, isAlive });
   const token = crypto.randomBytes(32).toString("hex");
   const tokenOk = x => typeof x === "string" && Buffer.byteLength(x) === token.length && crypto.timingSafeEqual(Buffer.from(x), Buffer.from(token));
@@ -218,15 +224,17 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
   // The shipped dashboard, for one workspace each and only once its page is opened. It asks no reviewer for
   // models and no registry for updates, writes no discovery file, and is reached through this server alone:
   // its token never leaves, so its cookie cannot replace the one of a dashboard the person runs.
-  const shipped = new Map(); // workspace folder → the promise of its dashboard
-  function dashboardFor(abs) {
-    if (!shipped.has(abs)) {
-      const p = startDashboard({ root: abs, port: 0, idleExitSeconds: idleS, discoveryFile: null, catalogs: {}, latestVersion: () => new Promise(() => {}), testRuns: () => null, now, isAlive });
-      const forget = () => { if (shipped.get(abs) === p) shipped.delete(abs); };
-      shipped.set(abs, p);
+  const shipped = new Map(); // workspace folder (behind Settings: the list of them) → the promise of its dashboard
+  const ours = { port: 0, discoveryFile: null, testRuns: () => null, now, isAlive };
+  const oneFolder = abs => startDashboard({ ...ours, root: abs, idleExitSeconds: idleS, catalogs: {}, latestVersion: () => new Promise(() => {}) });
+  function dashboardFor(key, start = oneFolder) {
+    if (!shipped.has(key)) {
+      const p = start(key);
+      const forget = () => { if (shipped.get(key) === p) shipped.delete(key); };
+      shipped.set(key, p);
       p.then(d => d.closed).then(forget, forget); // nobody looked for a while: the next look starts another
     }
-    return shipped.get(abs);
+    return shipped.get(key);
   }
   let stopping = false;
   async function v1(res, url, again = false) {
@@ -261,6 +269,38 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
     res.on("close", () => up.destroy());
   }
 
+  // Behind Settings: one shipped dashboard that does ask for models and updates, and knows the folders followed
+  // here and no other, since a global save writes in each. Its root is a file, under which its own scan finds
+  // nothing; and it never forgets a folder, so when they change another takes its place.
+  const askOf = (d, to, method, body) => fetch(`http://127.0.0.1:${d.port}${to}`, { method, body, headers: { Authorization: `Bearer ${d.token}` } });
+  async function deskOver(key) {
+    const d = await startDashboard({ ...ours, ...desk, root: fileURLToPath(import.meta.url) });
+    try {
+      for (const folder of JSON.parse(key)) if (!(await askOf(d, "/api/workspaces", "POST", JSON.stringify({ path: folder }))).ok) throw new Error(`not followed: ${folder}`);
+      return d;
+    } catch (e) {
+      await d.close();
+      throw e;
+    }
+  }
+  // a folder moved away, its old address now a link to another, is not the one that was followed
+  const followed = () => JSON.stringify([...watcher.workspaceMap().values()].filter(f => isWorkspace(f) && fs.realpathSync(f) === f).sort());
+  const asking = new Map(); // folders → how many requests their dashboard is answering
+  async function settings(req, to) {
+    const body = req.method === "POST" ? Buffer.concat(await req.toArray()) : undefined;
+    if (stopping) throw new Error("stopping");
+    const key = followed(); // only now: a folder can go while the body is on its way
+    asking.set(key, (asking.get(key) || 0) + 1);
+    try {
+      const r = await askOf(await dashboardFor(key, deskOver), to, req.method, body);
+      return [r.status, await r.text()];
+    } finally {
+      asking.set(key, asking.get(key) - 1);
+      const current = followed();
+      for (const [k, n] of asking) if (!n && k !== current) { asking.delete(k); shipped.get(k)?.then(d => d.close(), () => {}); }
+    }
+  }
+
   let hosts = [];
   const server = http.createServer((req, res) => {
     const send = (status, body, type = "text/plain", extra = {}) => {
@@ -269,16 +309,24 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
     };
     try {
       if (!hosts.includes(req.headers.host)) return send(403, "Forbidden host.\n");
-      if (req.method !== "GET") return send(405, "Method not allowed.\n");
-      const url = new URL(req.url, "http://127.0.0.1");
+      const url = new URL(req.url, "http://127.0.0.1"), forSettings = SETTINGS[req.method]?.includes(url.pathname);
+      if (req.method !== "GET" && !forSettings) return send(405, "Method not allowed.\n");
       if (url.pathname === "/" && tokenOk(url.searchParams.get("t"))) return send(303, "", "text/plain", { Location: "/", "Set-Cookie": `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/` });
       if (!cookieOk(req)) return send(401, "Open the dashboard from the link printed in the terminal.\n");
+      if (forSettings) {
+        const self = `http://${req.headers.host}`, saves = req.method === "POST";
+        if (req.headers.referer !== `${self}/v1/settings`) return send(404, "Not found.\n");
+        // a page on any other port of this machine is the same site to the browser, and gets the cookie sent along
+        if (saves && req.headers.origin !== self) return send(403, "Forbidden origin.\n");
+        if (saves && !(Number(req.headers["content-length"] ?? NaN) <= BODY_MAX)) return send(413, "Too large, or of no stated length.\n", "text/plain", { Connection: "close" });
+        return void settings(req, url.pathname + url.search).then(([status, body]) => send(status, body, "application/json"), () => send(500, "Internal error.\n"));
+      }
       if (STATIC.has(url.pathname)) {
         const file = STATIC.get(url.pathname), body = fs.readFileSync(path.join(HERE, file));
-        const v3 = url.pathname === "/v1/v3"; // in v3's popup, in its look
+        const form = url.pathname === "/v1/settings", v3 = form || url.pathname === "/v1/v3"; // in v3's popup, in its look
         const whole = v3 || url.pathname === "/v1/whole"; // its list too, not one session under v2's own title
         const extra = `<link rel="stylesheet" href="embed.css">\n${v3 ? '<link rel="stylesheet" href="/v3/popup.css">\n<script src="/v3/popup.js"></script>\n' : ""}</head>`;
-        return send(200, whole || url.pathname === "/v1/" ? String(body).replace("<html", whole ? '<html class="whole"' : "<html").replace("</head>", extra) : body, TYPES[path.extname(file)]);
+        return send(200, whole || url.pathname === "/v1/" ? String(body).replace("<html", whole ? '<html class="whole"' : "<html").replace("</head>", extra) : body, TYPES[path.extname(file)], form ? { "Referrer-Policy": "same-origin" } : {});
       }
       if (url.pathname === "/board/stream") return stream(res, ["reading", "tests", "past", "live"]);
       if (url.pathname === "/api/stream" && url.searchParams.get("view") === "list") return stream(res, ["sessions"]);

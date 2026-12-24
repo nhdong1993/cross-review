@@ -44,9 +44,9 @@ node docs/screenshots.mjs                                           # README pic
 node demo/build.mjs <dir>                                           # landing page's dashboard demo: real UI + recorded invented data (demo/story.mjs)
 node video/build.mjs                                                # landing page's promo video (video/out/; needs ffmpeg and Chrome)
 node skill-packs/cross-review/scripts/review-runner.js dashboard --root <temp fixture dir>   # dashboard by hand
-node dashboard-v2/server.mjs [--root D] [--port N] [--no-open]       # dashboard v2 (agents passing issues at a table): separate, read-only, not in the npm package; also shows folders outside the root with a review open now, when `~/.cross-review/history` names their repository (invented data: temporary HOME)
+node dashboard-v2/server.mjs [--root D] [--port N] [--no-open]       # dashboard v2 (agents passing issues at a table): separate, not in the npm package, read-only but for v3's Settings; also shows folders outside the root with a review open now, when `~/.cross-review/history` names their repository (invented data: temporary HOME)
 node tests/dashboard-v2-ui.mjs                                      # dashboard v2 in headless Chrome (CHROME=<path>)
-node tests/dashboard-v3-ui.mjs                                      # dashboard v3 (dashboard-v3/, the sessions as a map; served by v2's server at /v3/) in headless Chrome
+node tests/dashboard-v3-ui.mjs                                      # dashboard v3 (dashboard-v3/, the sessions as a map; served by v2's server at /v3/; its Settings popup is the shipped page and saves through the shipped code) in headless Chrome
 ```
 
 Never test the installer against the real HOME; use a temporary `HOME` and `CODEX_HOME` (on Windows also `USERPROFILE`, which `os.homedir()` reads, and `npm_config_prefix`, where the command goes). Tests that start a review or the dashboard also set a temporary `HOME` (and `USERPROFILE`), so they never read or write the real `~/.cross-review/` (settings, avatars, `dashboard.json`). Run the dashboard in tests and screenshots with `--root` on a temp fixture dir; fixtures and screenshots use invented data only.

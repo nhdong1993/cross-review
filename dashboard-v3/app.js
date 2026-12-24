@@ -394,7 +394,7 @@ function listen() {
   tell("stream", "Connecting");
   es = new EventSource("/board/stream");
   told = new Set();
-  es.addEventListener("past", e => { told.add("past"); const d = JSON.parse(e.data); past = d.past; $("#where").textContent = `${d.root}, read only`; later(); });
+  es.addEventListener("past", e => { told.add("past"); const d = JSON.parse(e.data); past = d.past; $("#where").textContent = d.root; later(); });
   es.addEventListener("live", e => {
     const had = told.has("live") && new Map(live.map(s => [s.key, s.events.length]));
     told.add("live"); // the first list is where it starts: what happened before does not fly
@@ -409,7 +409,7 @@ function listen() {
 }
 listen();
 
-// ---------- the popup: the shipped pages, a thread or the whole list, in this page's look ----------
+// ---------- the popup: the shipped pages, a thread, the whole list or the settings, in this page's look ----------
 
 const popup = $("#popup");
 let from = null; // the address it was opened with, until the keyboard is back in place
@@ -420,9 +420,9 @@ function openPopup(hash) {
   tell("stream", "Paused");
   from = hash;
   told.clear();
-  const frame = document.createElement("iframe");
-  frame.title = "Reviews";
-  frame.src = `/v1/v3${hash}`;
+  const frame = document.createElement("iframe"), settings = hash === "#/settings";
+  popup.ariaLabel = frame.title = settings ? "Settings" : "Reviews";
+  frame.src = `/v1/${settings ? "settings" : "v3"}${hash}`;
   popup.append(frame);
   popup.showModal();
 }
@@ -438,4 +438,13 @@ function refocus() {
   if (document.activeElement === document.body) ([...world.querySelectorAll(".thread")].find(b => b.dataset.open === from) || $("#all")).focus({ preventScroll: true });
   from = null;
 }
-popup.onclick = e => { if (e.target === popup || e.target.closest(".close")) popup.close(); }; // beside it, or the cross
+/** Every way out: what the page inside still has to save goes first (popup.js). */
+function shut() {
+  const page = popup.querySelector("iframe")?.contentDocument; // none when the server is gone and the browser's own error page is there
+  if (!page?.defaultView.leave) return popup.close();
+  page.activeElement?.blur(); // what is typed counts as a change only then
+  page.defaultView.leave(() => popup.close());
+}
+popup.onclick = e => { if (e.target === popup || e.target.closest(".close")) shut(); }; // beside it, or the cross
+popup.oncancel = e => { e.preventDefault(); shut(); }; // the system's way back
+document.addEventListener("keydown", e => { if (popup.open && e.key === "Escape" && !e.isComposing) { e.preventDefault(); shut(); } }); // a browser lets a second one through its cancel

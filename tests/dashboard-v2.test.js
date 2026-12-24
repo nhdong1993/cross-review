@@ -300,12 +300,12 @@ test("the clock: hours become seconds, handoffs keep their order and never leave
   assert.deepEqual(buildTimeline([]).end, 0);
 });
 
-const get = (port, url, headers = {}, method = "GET") => new Promise((resolve, reject) => {
+const get = (port, url, headers = {}, method = "GET", sent) => new Promise((resolve, reject) => {
   http.request({ host: "127.0.0.1", port, path: url, headers, method }, res => {
     let body = "";
     res.on("data", c => { body += c; if (/^event: (live|sessions)\ndata: .*\n\n/m.test(body)) { resolve({ status: res.statusCode, headers: res.headers, body }); res.destroy(); } });
     res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body }));
-  }).on("error", reject).setTimeout(3000, function () { this.destroy(new Error(`no answer: ${url}`)); }).end();
+  }).on("error", reject).setTimeout(3000, function () { this.destroy(new Error(`no answer: ${url}`)); }).end(sent);
 });
 const read = (body, name) => JSON.parse(body.match(new RegExp(`^event: ${name}\\ndata: (.*)$`, "m"))[1]);
 const tree = dir => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => {
@@ -373,7 +373,9 @@ test("the server asks for its token, serves only its files and sessions, and wri
     assert.equal(JSON.parse(shown.body).facts.caller.title, "Claude Code");
     assert.equal((await get(d.port, "/api/stream?view=list")).status, 401);
     assert.equal((await get(d.port, "/api/stream?view=other", { Cookie })).status, 404);
-    for (const url of ["/api/settings", "/api/reveal", "/api/workspaces", "/api/test-slot"]) assert.equal((await get(d.port, url, { Cookie }, "POST")).status, 405, url);
+    for (const url of ["/api/reveal", "/api/workspaces", "/api/avatars/you", "/api/update", "/board/stream", "/"]) assert.equal((await get(d.port, url, { Cookie }, "POST")).status, 405, url);
+    for (const method of ["PUT", "DELETE", "OPTIONS"]) assert.equal((await get(d.port, "/api/settings", { Cookie }, method)).status, 405, method);
+    for (const url of ["/api/settings", "/api/test-slot", "/api/update/check"]) assert.equal((await get(d.port, url, { Cookie }, "POST")).status, 404, `${url}: only for the Settings page`);
     assert.equal((await get(d.port, "/api/session?ws=nowhere&id=review-impl-20261015-001", { Cookie })).status, 404);
     for (const url of ["/api/settings", "/api/update", "/api/sessions", "/api/avatars", "/v1/../server.js", "/v1/%2e%2e/server.js"]) assert.equal((await get(d.port, url, { Cookie })).status, 404, url);
   } finally {
@@ -630,4 +632,159 @@ test("a lost request is not asked again for someone who left, nor once the serve
       await d.close();
     }
   }
+});
+
+/** v3's server with Settings on invented model lists and versions, in a home of its own; `far` is a folder outside the root it follows. */
+async function withSettings(t, name) {
+  const archive = ownHome(t, name), agents = path.join(tmp, name, ".agents"), was = process.env.CROSS_REVIEW_AGENTS_DIR;
+  process.env.CROSS_REVIEW_AGENTS_DIR = agents;
+  t.after(() => { if (was === undefined) delete process.env.CROSS_REVIEW_AGENTS_DIR; else process.env.CROSS_REVIEW_AGENTS_DIR = was; });
+  fs.mkdirSync(path.join(agents, "run", "test-slot.d"), { recursive: true });
+  fs.writeFileSync(path.join(agents, "run", "test-slot.lock"), "");
+  const at = path.join(tmp, `${name}-work`), far = path.join(tmp, `${name}-far # %é`);
+  for (const ws of [path.join(at, "shop"), path.join(at, "orchard")]) writeSession(path.join(ws, ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: NOW - 60, inputs: ["## USER_REQUEST\nHere.\n"], state: { pid: LIVE }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
+  writeSession(path.join(far, ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: NOW - 60, inputs: ["## USER_REQUEST\nFar.\n"], state: { pid: LIVE }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
+  archive(far);
+  const asked = { models: 0, version: 0 };
+  const d = await startV2({ root: at, now: () => NOW, isAlive, tickMs: 50, desk: {
+    catalogs: { codex: { listModels: async () => (asked.models++, [{ slug: "gpt-6.3-astra", efforts: ["high"], defaultEffort: "high" }]), defaultModel: () => "gpt-6.3-astra" } },
+    latestVersion: async () => (asked.version++, "99.0.0"),
+  } });
+  t.after(() => d.close());
+  const base = `http://127.0.0.1:${d.port}`, page = { Cookie: `cr2_token=${d.token}`, Referer: `${base}/v1/settings`, Origin: base };
+  await get(d.port, "/board/stream", page); // the map is open: it follows the far folder
+  const read = async url => { const r = await get(d.port, url, page); return [r.status, JSON.parse(r.body)]; };
+  const save = async (url, body, headers = page) => { const r = await get(d.port, url, headers, "POST", typeof body === "string" ? body : JSON.stringify(body)); return [r.status, r.body.startsWith("{") ? JSON.parse(r.body) : r.body]; };
+  const follow = (scope, ws) => ({ scope, ws, config: { open_dashboard: true }, touched: ["open_dashboard"] });
+  const config = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, ".cross-review", "config.json"), "utf8")); } catch { return null; } };
+  return { d, base, page, asked, at, far, agents, home: path.join(tmp, name), read, save, follow, config };
+}
+
+test("Settings: the shipped page, its six requests, and what it saves", async t => {
+  const { d, page, asked, at, far, agents, home, read, save, follow, config } = await withSettings(t, "home-set");
+  const html = await get(d.port, "/v1/settings", page);
+  assert.match(html.body, /<html class="whole"[^]*\/v3\/popup\.css[^]*\/v3\/popup\.js[^]*id="f-reviewer-set"/);
+  assert.equal(html.headers["referrer-policy"], "same-origin");
+  assert.match(html.headers["content-security-policy"], /frame-ancestors 'self'/);
+  assert.deepEqual([asked.models, d.shipped.size], [0, 0], "the page alone asks nobody");
+
+  const shop = path.join(at, "shop"), orchard = path.join(at, "orchard");
+  const [status, s] = await read("/api/settings");
+  assert.deepEqual([status, Object.keys(s.workspaces).sort(), s.names[shop], s.testSlot.values.TEST_SLOT_JOBS], [200, [far, orchard, shop].sort(), "shop", 2]);
+  assert.ok(!html.body.includes(d.token) && !JSON.stringify(s).includes((await [...d.shipped.values()][0]).token));
+
+  assert.equal((await save("/api/settings", follow("global")))[0], 200);
+  assert.equal((await save("/api/settings", { scope: "workspace", ws: far, config: { reviewers: { codex: { effort: "low" } } }, touched: ["reviewers.codex.effort"] }))[0], 200);
+  assert.deepEqual([config(home), config(far), config(shop)], [{ open_dashboard: true }, { reviewers: { codex: { effort: "low" } } }, null]);
+  assert.equal((await save("/api/test-slot", { key: "TEST_SLOT_WAIT", value: "17" }))[1].values.TEST_SLOT_WAIT, 17);
+  assert.match(fs.readFileSync(path.join(agents, "test-slot.conf"), "utf8"), /^TEST_SLOT_WAIT=17$/m);
+  // what the shipped code refuses comes back as it says it
+  assert.equal((await save("/api/settings", { scope: "global", config: { reviewer: "nobody" }, touched: ["reviewer"] }))[0], 400);
+  assert.deepEqual(await save("/api/settings", "{"), [400, { error: "body must be JSON" }]);
+
+  const models = asked.models;
+  assert.equal((await read("/api/models?reviewer=codex&refresh=1"))[1].models[0].slug, "gpt-6.3-astra");
+  assert.equal(asked.models, models + 1);
+  assert.equal((await read("/api/models?reviewer=nobody"))[0], 400);
+  assert.equal((await read("/api/update"))[1].latest, null);
+  assert.equal(asked.version, 0);
+  assert.deepEqual([(await save("/api/update/check", {}))[1].latest, asked.version], ["99.0.0", 1]);
+  assert.equal((await read("/api/update?wait=1"))[1].latest, "99.0.0");
+  assert.equal(d.shipped.size, 1, "one dashboard behind it all");
+});
+
+test("Settings: only this server's own page, with this run's cookie, reads or saves them", async t => {
+  const { d, base, page, asked, home, save, follow, config } = await withSettings(t, "home-ref");
+  const { Cookie, Referer, Origin } = page, body = JSON.stringify(follow("global")), other = `http://127.0.0.1:${d.port + 1}`;
+  const files = tree(path.join(tmp, "home-ref"));
+  const tries = [
+    [403, { ...page, Host: "evil.example" }], [403, { ...page, Host: `127.0.0.1:${d.port + 1}` }],
+    [401, { Referer, Origin }], [401, { ...page, Cookie: "cr2_token=wrong" }],
+    [404, { Cookie, Origin }], [404, { ...page, Referer: `${base}/v1/v3` }], [404, { ...page, Referer: `${base}/v1/settings/x` }], [404, { ...page, Referer: `${other}/v1/settings` }], [404, { ...page, Referer: `${base}/` }],
+    [403, { Cookie, Referer }], [403, { ...page, Origin: other }], [403, { ...page, Origin: "null" }], [403, { ...page, Origin: "https://evil.example" }],
+    [413, { ...page, "Content-Length": 65537 }], [413, { ...page, "Transfer-Encoding": "chunked" }],
+  ];
+  for (const url of ["/api/settings", "/api/test-slot", "/api/update/check"]) for (const [status, headers] of tries) {
+    const sent = headers["Content-Length"] ? " ".repeat(65537) : body;
+    assert.equal((await save(url, sent, headers))[0], status, `${url} ${JSON.stringify(headers)}`);
+  }
+  for (const url of ["/api/settings", "/api/models?reviewer=codex", "/api/update"]) for (const [status, headers] of tries.slice(0, 9)) assert.equal((await get(d.port, url, headers)).status, status, `${url} ${JSON.stringify(headers)}`);
+  // v1's other pages ask for the settings in the background
+  assert.equal((await get(d.port, "/v1/v3", page)).headers["referrer-policy"], "no-referrer");
+  assert.deepEqual([d.shipped.size, asked.models, asked.version, tree(path.join(tmp, "home-ref"))], [0, 0, 0, files], "nothing started, nothing written");
+  // the largest that is allowed; and the address people type
+  assert.equal((await save("/api/settings", body.padEnd(65536)))[0], 200);
+  const named = `http://localhost:${d.port}`;
+  assert.equal((await save("/api/settings", body, { Cookie, Host: `localhost:${d.port}`, Origin: named, Referer: `${named}/v1/settings` }))[0], 200);
+  assert.deepEqual(config(home), { open_dashboard: true });
+});
+
+test("Settings: a folder that is gone or no longer reviewed is never written", async t => {
+  const { d, page, at, far, read, save, follow } = await withSettings(t, "home-gone");
+  const shop = path.join(at, "shop"), orchard = path.join(at, "orchard"), track = v => ({ scope: "global", config: { track_plans: v }, touched: ["track_plans"] });
+  await read("/api/settings");
+  const before = [...d.shipped.values()][0];
+  // removed while the body of the request is still on its way
+  const body = JSON.stringify(follow("workspace", far));
+  const late = new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port: d.port, path: "/api/settings", method: "POST", headers: { ...page, "Content-Length": Buffer.byteLength(body) } }, r => { r.resume(); resolve(r.statusCode); }).on("error", reject);
+    req.write(body.slice(0, 9));
+    setTimeout(() => { fs.rmSync(far, { recursive: true }); req.end(body.slice(9)); }, 100);
+  });
+  assert.deepEqual([await late, fs.existsSync(far)], [400, false]);
+  fs.mkdirSync(far); // the path used again for something else
+  fs.rmSync(path.join(orchard, ".cross-review"), { recursive: true });
+  for (const ws of [far, orchard]) assert.equal((await save("/api/settings", follow("workspace", ws)))[0], 400);
+  assert.deepEqual([(await save("/api/settings", track(true)))[0], fs.readdirSync(far), fs.existsSync(path.join(orchard, ".cross-review"))], [200, [], false]);
+  assert.match(fs.readFileSync(path.join(shop, ".cross-review", ".gitignore"), "utf8"), /plans/, "the one still followed is kept");
+  assert.deepEqual(Object.keys((await read("/api/settings"))[1].workspaces), [shop]);
+  await (await before).closed;
+  assert.equal(d.shipped.size, 1, "the dashboard that knew them is closed");
+  // moved, and its old address now leads to another folder: what is saved for the one is not written in the other
+  const elsewhere = path.join(tmp, "home-gone-else");
+  fs.mkdirSync(path.join(elsewhere, ".cross-review", "sessions"), { recursive: true });
+  fs.renameSync(shop, `${shop}-moved`);
+  fs.symlinkSync(elsewhere, shop, "junction");
+  assert.equal((await save("/api/settings", follow("workspace", shop)))[0], 400);
+  assert.equal((await save("/api/settings", track(false)))[0], 200);
+  assert.deepEqual(fs.readdirSync(path.join(elsewhere, ".cross-review")), ["sessions"]);
+});
+
+test("Settings: a folder removed while the dashboard behind them starts is not made again", async t => {
+  const { d, at, save, follow } = await withSettings(t, "home-start");
+  const shop = path.join(at, "shop"), real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async (url, o) => {
+    const r = await real(url, o);
+    if (String(url).endsWith("/api/workspaces") && JSON.parse(o.body).path === shop) fs.rmSync(shop, { recursive: true }); // just made known
+    return r;
+  };
+  assert.deepEqual([(await save("/api/settings", follow("workspace", shop)))[0], fs.existsSync(shop)], [400, false]);
+});
+
+test("Settings: a save cut off is not sent again, and a dashboard is closed only after its last request", async t => {
+  const { d, at, read, save, follow } = await withSettings(t, "home-cut");
+  await read("/api/settings");
+  const inner = await [...d.shipped.values()][0], real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  let sent = 0, release;
+  globalThis.fetch = async (url, o) => {
+    if (o?.method === "POST" && String(url).endsWith("/api/settings")) { sent++; throw new TypeError("cut off"); }
+    if (String(url).includes("/api/models")) await new Promise(r => { release = r; });
+    return real(url, o);
+  };
+  assert.deepEqual([(await save("/api/settings", follow("global")))[0], sent], [500, 1]);
+  const slow = read("/api/models?reviewer=codex");
+  while (!release) await new Promise(r => setTimeout(r, 10));
+  fs.rmSync(path.join(at, "orchard"), { recursive: true });
+  await read("/api/settings");
+  let closed = false;
+  inner.closed.then(() => { closed = true; });
+  await new Promise(r => setTimeout(r, 100));
+  assert.deepEqual([closed, d.shipped.size], [false, 2]);
+  release();
+  assert.equal((await slow)[0], 200);
+  await inner.closed;
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(d.shipped.size, 1);
 });
