@@ -9,7 +9,8 @@ const put = (el, html) => { if (el._h !== html) { el.innerHTML = html; el._h = h
 const count = (n, one) => `${n} ${n === 1 ? one : `${one}s`}`;
 const nowS = () => Date.now() / 1000;
 const still = matchMedia("(prefers-reduced-motion: reduce)");
-const lasted = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const two = n => String(Math.floor(n)).padStart(2, "0");
+const lasted = s => (s < 3600 ? `${Math.floor(s / 60)}:${two(s % 60)}` : `${Math.floor(s / 3600)}:${two(s / 60 % 60)}:${two(s % 60)}`);
 const clockText = t => {
   const d = new Date(t * 1000), day = d.toDateString() !== new Date().toDateString();
   return `${day ? `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ` : ""}${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
@@ -25,7 +26,7 @@ const QUIET = 2, FOLDERS = 6, ISSUES = 8, TESTS = 3, LOG = 100, STEP = 20;
 let live = null, past = null, queue = null;
 let sel = null; // the session on show
 let chosen = null, folder = ""; // what the person asked for: kept while it is away, since one that changes sides is gone for a moment
-let tab = "all";
+let tab = "all", only = false; // only: what runs, not what was
 const more = new Map(); // what the person unfolded → how many more of it
 const upTo = (key, n) => n + (more.get(key) || 0);
 const read = new Map(); // key of a past session → { line, s }: its handoffs, once read; s is null when that failed
@@ -38,6 +39,7 @@ function fold(s) {
   if (!folds.has(s)) { const tl = buildTimeline([s]); folds.set(s, stateAt(tl, tl.end).sessions[s.key]); }
   return folds.get(s);
 }
+const since = t => lasted(Math.max(0, nowS() - t));
 const issuesOf = x => Object.entries(x.slips).filter(([id]) => /^\d+$/.test(id));
 /** How a live session stands: its bucket, and the words for it at this moment. */
 function standing(s) {
@@ -45,10 +47,10 @@ function standing(s) {
   if (x.end) return x.slips.Q?.tone === "blocked" ? ["stuck", "Waiting for your decision"] : [s.good ? "done" : "stuck", x.end];
   if (x.stopped) return ["stuck", "Stopped, can be resumed"];
   if (!x.turn) return s.over || s.state === "stopped" ? [s.good ? "done" : "stuck", s.label] : ["work", "Starting"]; // ended before any handoff
-  if (x.turn === s.worker.id) return ["work", `Working ${lasted(Math.max(0, nowS() - x.sentAt))}`];
+  if (x.turn === s.worker.id) return ["work", `Working ${since(x.sentAt)}`];
   if (s.warn) return ["stuck", `Silent for ${Math.round((nowS() - s.since) / 60)} min`];
   const open = issuesOf(x).some(([, i]) => !fateOf(i).settled);
-  return ["turn", open ? "Answering" : "Reading the answer"];
+  return ["turn", `${open ? "Answering" : "Reading the answer"} ${since(x.sentAt)}`];
 }
 /** Every session of the chosen folder and time, live ones first, the newest on top. */
 function shown() {
@@ -56,7 +58,8 @@ function shown() {
   const mine = s => !ws || s.ws === ws;
   const now = live.filter(mine).map(s => {
     const x = fold(s), issues = issuesOf(x);
-    return { s, live: true, ended: Boolean(x.end) || s.over, bucket: standing(s)[0], at: s.events[0]?.t || 0, rounds: x.round, issues: issues.length, settled: issues.filter(([, i]) => fateOf(i).settled).length };
+    const ended = Boolean(x.end) || s.over;
+    return { s, live: true, ended, runs: !ended && !x.stopped && s.state !== "stopped", bucket: standing(s)[0], at: s.events[0]?.t || 0, rounds: x.round, issues: issues.length, settled: issues.filter(([, i]) => fateOf(i).settled).length };
   }).sort((a, b) => a.ended - b.ended || b.at - a.at);
   const here = new Set(live.map(s => s.key)); // one that just changed sides is in both for a moment
   const old = past.filter(s => mine(s) && s.at >= from && !here.has(s.key)).map(s => ({ s, live: false, ended: true, bucket: s.good ? "done" : "stuck", at: s.at, rounds: s.rounds, issues: s.issues })).sort((a, b) => b.at - a.at);
@@ -105,6 +108,9 @@ function sync(list) {
 }
 
 const youNode = { id: "you", cls: "node you", html: `${face({ face: "you" })}<b>You</b>` };
+const threadOf = s => `#/s/${encodeURIComponent(s.ws)}/${encodeURIComponent(s.id)}`; // the shipped page's address for it
+/** On the card's corner, but not in it: the card is a button itself. */
+const threadNode = ({ s }) => ({ id: `t:${s.key}`, tag: "button", cls: "thread", data: { open: threadOf(s) }, html: `<svg viewBox="0 0 24 24" role="img" aria-label="Open the thread of ${esc(s.title)}"><title>Open thread</title><path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12Z"/></svg>` });
 function sessionNode(e) {
   const { s } = e, tally = [e.rounds ? `Round ${e.rounds}` : "", e.live ? (e.issues ? `${e.settled}/${e.issues} settled` : "No issues yet") : e.issues ? count(e.issues, "issue") : "No issues"].filter(Boolean).join(", ");
   return {
@@ -116,7 +122,7 @@ function sessionNode(e) {
 /** The reviewer's own test runs in this review, not the machine's. */
 const testsOf = s => { const bad = s.tests.filter(x => x.end === "failed").length; return `${count(s.tests.length, "test run")}${bad ? `, <span class="s-high">${bad} failed</span>` : ""}`; };
 function issueNode(s) {
-  const head = (n, rest) => `<header><b>${n}</b>${s ? `<a href="/v1/whole#/s/${encodeURIComponent(s.ws)}/${encodeURIComponent(s.id)}" target="_blank">Open thread</a>` : ""}</header>${rest}`;
+  const head = (n, rest) => `<header><b>${n}</b>${s ? `<button type="button" data-open="${esc(threadOf(s))}">Open thread</button>` : ""}</header>${rest}`;
   if (!s) return { id: "issues", cls: "node issues", html: head("Issues", `<p>${read.get(sel)?.s === null ? "This session cannot be read." : "Reading…"}</p>`) };
   const all = issuesOf(fold(s)).sort(([a, x], [b, y]) => fateOf(x).settled - fateOf(y).settled || a - b);
   const some = all.slice(0, upTo("issues", ISSUES)), ran = s.tests.toReversed(), runs = ran.slice(0, upTo("tests", TESTS));
@@ -137,23 +143,26 @@ function curve(a, b) {
   return `M${x1} ${y1}C${x1 + mid} ${y1} ${x2 - mid} ${y2} ${x2} ${y2}`;
 }
 
+let plan = []; // [group, what stands beside it], top to bottom
 let links = []; // [id, from box, to box, class], drawn left to right
 const paths = new Map(); // link id → its curve, which a slip flies along
 function drawMap(list) {
   const groups = [...Map.groupBy(list, e => e.s.ws)]; // the folder of the newest live session comes first
   const open = groups.filter(([, es], n) => n < upTo("folders", FOLDERS) || es.some(e => e.live && !e.ended || e.s.key === sel));
-  const out = [youNode], plan = [];
+  const out = [youNode];
+  plan = [];
   links = [];
   for (const [ws, es] of open) {
     let quiet = 0;
     const some = es.filter(e => !e.ended || e.s.key === sel || quiet++ < upTo(`ws:${ws}`, QUIET));
     const callers = [...new Map(es.map(e => [e.s.caller.id, e.s.caller])).values()];
-    const acts = c => es.some(e => e.live && !e.ended && e.s.caller.id === c.id && e.bucket === "turn");
-    out.push({ id: `g:${ws}`, cls: `node group${es.some(e => !e.ended) ? " on" : ""}`, html: `<header><b title="${esc(es[0].s.wsName)}">${esc(es[0].s.wsName)}</b></header>${callers.map(c => `<div class="agent${acts(c) ? " acts" : ""}" data-a="${esc(c.id)}"><span class="spin"></span>${face(c)}<span class="txt"><b>${esc(c.name)}</b><small>${count(es.filter(e => e.s.caller.id === c.id).length, "session")}</small></span><i class="dot"></i></div>`).join("")}` });
+    // since when an agent has the turn; of all it has to answer, the one that waits longest
+    const waits = c => Math.min(...es.filter(e => e.live && !e.ended && e.bucket === "turn" && e.s.caller.id === c.id).map(e => fold(e.s).sentAt));
+    out.push({ id: `g:${ws}`, cls: `node group${es.some(e => !e.ended) ? " on" : ""}`, html: `<header><b title="${esc(es[0].s.wsName)}">${esc(es[0].s.wsName)}</b></header>${callers.map(c => [c, waits(c)]).map(([c, t]) => `<div class="agent${t < Infinity ? " acts" : ""}" data-a="${esc(c.id)}"><span class="spin"></span>${face(c)}<span class="txt"><b>${esc(c.name)}</b><small>${count(es.filter(e => e.s.caller.id === c.id).length, "session")}${t < Infinity ? `<span class="clock" data-since="${t}"></span>` : ""}</small></span><i class="dot"></i></div>`).join("")}` });
     links.push({ id: `y:${ws}`, from: "you", to: `g:${ws}`, cls: es.some(e => !e.ended) ? "warm" : "" });
     const ids = [];
     for (const e of some) {
-      out.push(sessionNode(e));
+      out.push(sessionNode(e), threadNode(e));
       ids.push(`s:${e.s.key}`);
       links.push({ id: `s:${e.s.key}`, from: `g:${ws}`, agent: e.s.caller.id, to: `s:${e.s.key}`, cls: e.ended ? "" : `b-${e.bucket}` });
       if (e.s.key === sel) { out.push(issueNode(detail())); links.push({ id: "issues", from: `s:${e.s.key}`, to: "issues", cls: "pick" }); }
@@ -164,10 +173,10 @@ function drawMap(list) {
   if (groups.length > open.length) { out.push({ id: "folders", tag: "button", cls: "node rest", data: { more: "folders" }, html: `${count(groups.length - open.length, "more folder")}` }); plan.push([null, ["folders"]]); }
   sync(list.length ? out : []);
   tickWords(list);
-  place(plan);
+  place();
 }
 
-function place(plan) {
+function place() {
   boxes = new Map();
   const size = id => { const el = nodes.get(id); return { w: el.offsetWidth, h: el.offsetHeight }; };
   const set = (id, x, y) => { boxes.set(id, { x, y, ...size(id) }); nodes.get(id).style.transform = `translate(${x}px, ${y}px)`; };
@@ -176,7 +185,12 @@ function place(plan) {
     const high = ids.reduce((h, id) => h + size(id).h + 10, -10), tall = Math.max(high, group ? size(group).h : 0);
     if (group) set(group, COL.group, y + (tall - size(group).h) / 2);
     let at = y + (tall - high) / 2;
-    for (const id of ids) { set(id, COL.session, at); at += size(id).h + 10; }
+    for (const id of ids) {
+      set(id, COL.session, at);
+      const thread = id.replace(/^s:/, "t:"), b = boxes.get(id);
+      if (thread !== id) set(thread, b.x + b.w - size(thread).w - 6, at + 22);
+      at += b.h + 10;
+    }
     y += tall + 34;
   }
   const mine = boxes.get(`s:${sel}`);
@@ -261,18 +275,19 @@ function drawLog(list) {
   const stuck = lines.filter(l => l.tone === "stuck");
   put($("#tabs"), [["all", "All", lines], ["stuck", "Stuck or stopped", stuck]].map(([id, name, of]) => `<button type="button" data-tab="${id}" aria-pressed="${tab === id}">${name} <small>${of.length}</small></button>`).join(""));
   const of = tab === "all" ? lines : stuck, some = of.slice(0, upTo(`log:${tab}`, LOG));
-  put($("#log"), (some.map(l => `<button type="button" class="entry b-${l.tone}" data-s="${esc(l.s.key)}" aria-current="${l.s.key === sel}" title="${esc(l.say || l.s.title)}"><span class="head"><i class="dot"></i><time>${esc(clockText(l.t))}</time><b>${esc(l.s.title)}</b></span><span class="line"><span class="text">${l.text}</span>${l.run ? `<span class="duo">${chip(l.s.caller)}➜${chip(l.s.worker)}</span>` : ""}</span>${l.run ? `<span class="line">${runOf(l.s)}</span>` : ""}</button>`).join("") || `<p>${tab === "all" ? "Nothing in this time." : "Nothing is stuck."}</p>`) + (of.length > some.length ? `<button type="button" class="older" data-more="log:${tab}">${of.length - some.length} older</button>` : ""));
+  put($("#log"), (some.map(l => `<button type="button" class="entry b-${l.tone}" data-s="${esc(l.s.key)}" aria-current="${l.s.key === sel}" title="${esc(l.say || l.s.title)}"><span class="head"><i class="dot"></i><time>${esc(clockText(l.t))}</time><b>${esc(l.s.title)}</b></span><span class="line"><span class="text">${l.text}</span>${l.run ? `<span class="duo">${chip(l.s.caller)}➜${chip(l.s.worker)}</span>` : ""}</span>${l.run ? `<span class="line">${runOf(l.s)}</span>` : ""}</button>`).join("") || `<p>${tab === "all" ? only ? "Nothing is running." : "Nothing in this time." : "Nothing is stuck."}</p>`) + (of.length > some.length ? `<button type="button" class="older" data-more="log:${tab}">${of.length - some.length} older</button>` : ""));
 }
 
 /** What moves every second: how long, and what the reviewer does right now. */
 function tickWords(list) {
+  const write = (at, text) => { if (at.textContent !== text) at.textContent = text; };
   for (const { s, live, bucket } of list) {
     const el = live && nodes.get(`s:${s.key}`);
     if (!el) continue;
-    const write = (q, text) => { const at = el.querySelector(q); if (at.textContent !== text) at.textContent = text; };
-    write(".now", standing(s)[1]);
-    write(".act", bucket === "work" ? s.acts.findLast(a => a[3].startsWith(`${fold(s).round}:`))?.[1] || "" : "");
+    write(el.querySelector(".now"), standing(s)[1]);
+    write(el.querySelector(".act"), bucket === "work" ? s.acts.findLast(a => a[3].startsWith(`${fold(s).round}:`))?.[1] || "" : "");
   }
+  for (const el of world.querySelectorAll(".clock")) write(el, since(Number(el.dataset.since)));
 }
 
 let list = [], expires = Infinity; // what is on the page, and when the first of it gets too old for the chosen time
@@ -282,15 +297,18 @@ function draw() {
   const folders = new Map([...live, ...past].map(s => [s.ws, s.wsName]));
   put($("#folder"), `<option value="">All folders</option>${[...folders].sort((a, b) => a[1].localeCompare(b[1])).map(([ws, name]) => `<option value="${esc(ws)}">${esc(name)}</option>`).join("")}`);
   $("#folder").value = folders.has(folder) ? folder : "";
-  list = shown();
+  const all = shown(), runs = all.filter(e => e.runs);
+  list = only ? runs : all;
+  put($("#running"), `Running ${runs.length}`);
+  $("#running").setAttribute("aria-pressed", only);
   const hours = Number($("#span").value);
-  expires = hours ? Math.min(...list.filter(e => !e.live).map(e => e.at + hours * 3600)) : Infinity;
+  expires = hours ? Math.min(...all.filter(e => !e.live).map(e => e.at + hours * 3600)) : Infinity;
   const has = key => list.find(e => e.s.key === key), first = list.find(e => e.bucket === "work");
   if (has(chosen)) sel = chosen;
   else if (!has(sel) || (has(sel).ended && first)) sel = (first || list[0])?.s.key ?? null; // nobody asked for it: one that is over makes room
   $("#note").hidden = list.length > 0;
-  $("#note").textContent = live.length + past.length ? "No review in this time. Choose a longer time or another folder above." : "No reviews found in this folder. Start one, or run the dashboard with --root on the folder that holds your projects.";
-  drawNumbers(list);
+  put($("#note"), all.length ? 'Nothing is running right now. <button type="button" data-all>Show all</button>' : live.length + past.length ? "No review in this time. Choose a longer time or another folder above." : "No reviews found in this folder. Start one, or run the dashboard with --root on the folder that holds your projects.");
+  drawNumbers(all);
   drawMap(list);
   drawLog(list);
 }
@@ -298,10 +316,13 @@ function draw() {
 // ---------- controls ----------
 
 $("#span").onchange = () => { moved = false; draw(); };
+$("#running").onclick = () => { only = !only; moved = false; draw(); };
 $("#folder").onchange = () => { folder = $("#folder").value; moved = false; draw(); };
 document.addEventListener("click", e => {
   const at = q => e.target.closest(q)?.dataset;
-  const s = at("[data-s]"), m = at("[data-more]"), t = at("[data-tab]"), z = at("[data-zoom]");
+  const o = at("[data-open]"), s = at("[data-s]"), m = at("[data-more]"), t = at("[data-tab]"), z = at("[data-zoom]");
+  if (o) openPopup(o.open);
+  if (at("[data-all]")) { $("#running").click(); $("#running").focus(); }
   if (s) {
     if (read.get(s.s)?.s === null) read.delete(s.s); // it could not be read: asked again
     if (s.s !== sel) { more.delete("issues"); more.delete("tests"); }
@@ -353,7 +374,11 @@ map.addEventListener("focusin", e => {
 });
 new ResizeObserver(() => { if (!moved) fit(); }).observe(map);
 flat.addEventListener("change", draw);
-setInterval(() => (nowS() > expires ? draw() : tickWords(list)), 1000);
+setInterval(() => {
+  if (nowS() > expires) return draw();
+  tickWords(list);
+  if ([...boxes].some(([id, b]) => nodes.get(id).offsetHeight !== b.h)) place(); // longer words took another line
+}, 1000);
 
 const trouble = { stream: "Connecting", board: "" };
 function tell(what, text) {
@@ -363,16 +388,54 @@ function tell(what, text) {
 }
 // one tick of the server comes as several events: they are drawn together, or a session that changes sides would be gone for a moment
 let due = 0, news = [];
-const later = () => { due ||= setTimeout(() => { due = 0; draw(); for (const [s, x] of news.splice(0)) fly(s, x); }, 40); };
-const es = new EventSource("/board/stream");
-es.addEventListener("past", e => { const d = JSON.parse(e.data); past = d.past; $("#where").textContent = `${d.root}, read only`; later(); });
-es.addEventListener("live", e => {
-  const had = live && new Map(live.map(s => [s.key, s.events.length]));
-  live = JSON.parse(e.data);
-  if (had) for (const s of live) for (const x of s.events.slice(had.get(s.key) ?? -1)) news.push([s, x]); // one that joins shows its latest
-  later();
-});
-es.addEventListener("tests", e => { queue = JSON.parse(e.data); later(); });
-es.addEventListener("reading", e => tell("board", e.data === "true" ? "" : "Cannot read the files"));
-es.onerror = () => tell("stream", es.readyState === EventSource.CLOSED ? "Disconnected: open the link from the terminal again" : "Reconnecting");
-es.onopen = () => tell("stream", "");
+const later = () => { due ||= setTimeout(() => { due = 0; draw(); for (const [s, x] of news.splice(0)) fly(s, x); refocus(); }, 40); };
+let es, told; // told: what this stream has sent so far
+function listen() {
+  tell("stream", "Connecting");
+  es = new EventSource("/board/stream");
+  told = new Set();
+  es.addEventListener("past", e => { told.add("past"); const d = JSON.parse(e.data); past = d.past; $("#where").textContent = `${d.root}, read only`; later(); });
+  es.addEventListener("live", e => {
+    const had = told.has("live") && new Map(live.map(s => [s.key, s.events.length]));
+    told.add("live"); // the first list is where it starts: what happened before does not fly
+    live = JSON.parse(e.data);
+    if (had) for (const s of live) for (const x of s.events.slice(had.get(s.key) ?? -1)) news.push([s, x]); // one that joins shows its latest
+    later();
+  });
+  es.addEventListener("tests", e => { queue = JSON.parse(e.data); later(); });
+  es.addEventListener("reading", e => tell("board", e.data === "true" ? "" : "Cannot read the files"));
+  es.onerror = () => tell("stream", es.readyState === EventSource.CLOSED ? "Disconnected: open the link from the terminal again" : "Reconnecting");
+  es.onopen = () => tell("stream", "");
+}
+listen();
+
+// ---------- the popup: the shipped pages, a thread or the whole list, in this page's look ----------
+
+const popup = $("#popup");
+let from = null; // the address it was opened with, until the keyboard is back in place
+function openPopup(hash) {
+  popup.querySelector("iframe")?.remove(); // closed a moment ago, its close event still to come
+  es.close(); // a browser opens six streams for one address, over all its tabs: the thread needs one, and what it reads on request another
+  news = [];
+  tell("stream", "Paused");
+  from = hash;
+  told.clear();
+  const frame = document.createElement("iframe");
+  frame.title = "Reviews";
+  frame.src = `/v1/v3${hash}`;
+  popup.append(frame);
+  popup.showModal();
+}
+popup.onclose = () => { // it comes late: by then the popup can be open again, or closed twice
+  const frame = popup.querySelector("iframe");
+  if (popup.open || !frame) return;
+  frame.remove();
+  listen();
+};
+/** The browser puts the focus back on what opened the popup; when the news drew that anew, it goes to the session's own button. */
+function refocus() {
+  if (from === null || !told.has("past") || !told.has("live")) return;
+  if (document.activeElement === document.body) ([...world.querySelectorAll(".thread")].find(b => b.dataset.open === from) || $("#all")).focus({ preventScroll: true });
+  from = null;
+}
+popup.onclick = e => { if (e.target === popup || e.target.closest(".close")) popup.close(); }; // beside it, or the cross

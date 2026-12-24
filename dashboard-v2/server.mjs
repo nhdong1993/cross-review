@@ -34,8 +34,8 @@ const V1_API = ["/api/session", "/api/activity", "/api/prompt", "/api/stream"];
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
 // the only files the server hands out
 const STATIC = new Map([["/", "index.html"], ...["app.js", "timeline.js", "app.css"].map(f => [`/${f}`, f]),
-  ["/v3/", "../dashboard-v3/index.html"], ...["app.js", "app.css"].map(f => [`/v3/${f}`, `../dashboard-v3/${f}`]), // the same sessions as a map
-  ["/icons.js", `${V1}/icons.js`], ["/v1/", `${V1}/index.html`], ["/v1/whole", `${V1}/index.html`], ["/v1/embed.css", "embed.css"],
+  ["/v3/", "../dashboard-v3/index.html"], ...["app.js", "app.css", "popup.css", "popup.js"].map(f => [`/v3/${f}`, `../dashboard-v3/${f}`]), // the same sessions as a map
+  ["/icons.js", `${V1}/icons.js`], ["/v1/", `${V1}/index.html`], ["/v1/whole", `${V1}/index.html`], ["/v1/v3", `${V1}/index.html`], ["/v1/embed.css", "embed.css"],
   ...fs.readdirSync(path.join(HERE, V1), { recursive: true }).filter(f => TYPES[path.extname(f)]).map(f => [`/v1/${f.split(path.sep).join("/")}`, `${V1}/${f}`]),
   ...fs.readdirSync(path.join(HERE, "avatars")).filter(f => TYPES[path.extname(f)]).map(f => [`/avatars/${f}`, `avatars/${f}`])]);
 const HEADERS = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; img-src 'self' data:", "Referrer-Policy": "no-referrer" };
@@ -259,8 +259,10 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
       if (!cookieOk(req)) return send(401, "Open the dashboard from the link printed in the terminal.\n");
       if (STATIC.has(url.pathname)) {
         const file = STATIC.get(url.pathname), body = fs.readFileSync(path.join(HERE, file));
-        const whole = url.pathname === "/v1/whole"; // its list too, not one session under v2's own title
-        return send(200, whole || url.pathname === "/v1/" ? String(body).replace("<html", whole ? '<html class="whole"' : "<html").replace("</head>", '<link rel="stylesheet" href="embed.css">\n</head>') : body, TYPES[path.extname(file)]);
+        const v3 = url.pathname === "/v1/v3"; // in v3's popup, in its look
+        const whole = v3 || url.pathname === "/v1/whole"; // its list too, not one session under v2's own title
+        const extra = `<link rel="stylesheet" href="embed.css">\n${v3 ? '<link rel="stylesheet" href="/v3/popup.css">\n<script src="/v3/popup.js"></script>\n' : ""}</head>`;
+        return send(200, whole || url.pathname === "/v1/" ? String(body).replace("<html", whole ? '<html class="whole"' : "<html").replace("</head>", extra) : body, TYPES[path.extname(file)]);
       }
       if (url.pathname === "/board/stream") return stream(res, ["reading", "tests", "past", "live"]);
       if (url.pathname === "/api/stream" && url.searchParams.get("view") === "list") return stream(res, ["sessions"]);

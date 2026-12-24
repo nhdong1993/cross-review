@@ -12,6 +12,7 @@
 <header class="top">
   <nav><a href="/v3/" aria-current="page">Map</a><a href="/">Table (v2)</a></nav>
   <span class="where" id="where"></span>
+  <button type="button" id="running" aria-pressed="false" title="Only what is worked on, answered or silent, on the map and in the log">Running</button>
   <select id="span" aria-label="How far back"><option value="24">24 hours</option><option value="168">7 days</option><option value="0">All time</option></select>
   <select id="folder" aria-label="Folder"><option value="">All folders</option></select>
   <button type="button" id="theme">Light</button>
@@ -28,10 +29,11 @@
     </div>
   </section>
   <aside>
-    <h1>Log</h1>
+    <h1>Log <button type="button" id="all" data-open="#/">View all</button></h1>
     <div class="tabs" id="tabs"></div>
     <div class="log" id="log"></div>
   </aside>
 </main>
+<dialog id="popup" aria-label="Reviews"><button type="button" class="close" aria-label="Close">×</button></dialog>
 </body>
 </html>

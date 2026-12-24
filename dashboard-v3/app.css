@@ -22,6 +22,7 @@ b { font-weight: 600; } small { font-size: 11px; } em { font-style: normal; } [h
 .top nav a:hover { color: var(--ink); } .top nav a[aria-current] { color: var(--ink); border-color: var(--ink); }
 .where { flex: 1; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .top :is(select, button) { height: 30px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); } .top select { max-width: 170px; }
+.top button[aria-pressed=true] { border-color: var(--pick); color: var(--pick); font-weight: 600; } #running { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pill { padding: 3px 10px; border-radius: 99px; font-weight: 600; font-size: 12px; white-space: nowrap; color: var(--green); background: color-mix(in srgb, var(--green) 16%, transparent); } .pill.bad { white-space: normal; color: var(--red); background: color-mix(in srgb, var(--red) 16%, transparent); }
 
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(250px, 22%, 340px); }
@@ -34,14 +35,14 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .ring svg { width: 38px; height: 38px; transform: rotate(-90deg); } .ring circle { fill: none; stroke: var(--rule); stroke-width: 4.5; } .ring .good { stroke: var(--green); } .ring .fair { stroke: var(--amber); } .ring .poor { stroke: var(--red); }
 
 .map { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; background: radial-gradient(var(--dots) 1px, transparent 1.5px) 0 0 / 22px 22px; } .map:active { cursor: grabbing; }
-.note { position: absolute; inset: 30% 20% auto; text-align: center; color: var(--muted); font-size: 14px; }
+.note { position: absolute; inset: 30% 20% auto; text-align: center; color: var(--muted); font-size: 14px; } .note button { margin-left: 6px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink); }
 .zoom { position: absolute; left: 14px; bottom: 14px; display: grid; border: 1px solid var(--rule); border-radius: 9px; background: var(--panel); overflow: hidden; } .zoom button { width: 32px; height: 32px; border: 0; background: none; font-size: 16px; } .zoom button:hover { background: var(--raise); } .zoom button:focus-visible { outline-offset: -2px; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; } #edges { position: absolute; width: 1px; height: 1px; overflow: visible; }
 #edges path { fill: none; stroke: var(--rule); stroke-width: 1.6; stroke-dasharray: 2 6; stroke-linecap: round; } #edges .warm { stroke: var(--pick); stroke-dasharray: none; opacity: .75; } #edges .pick { stroke: var(--pick); stroke-dasharray: 4 5; }
 #edges :is(.b-work, .b-turn, .b-stuck) { stroke: var(--c); stroke-width: 2.2; stroke-dasharray: 7 7; } #edges .b-work { animation: flow .7s linear infinite; } #edges .b-turn { animation: flow 1.2s linear infinite reverse; } #edges .b-stuck { stroke-dasharray: 2 7; }
 @keyframes flow { to { stroke-dashoffset: -14; } }
 
-.node { position: absolute; left: 0; top: 0; border: 1px solid var(--rule); border-radius: 11px; background: var(--panel); text-align: left; }
+.node, .thread { position: absolute; left: 0; top: 0; } .node { border: 1px solid var(--rule); border-radius: 11px; background: var(--panel); text-align: left; }
 .txt { min-width: 0; flex: 1; display: block; } .txt b, .node header b, .now, .act, .run > span, .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .txt b { display: block; }
 .face { position: relative; flex: none; display: block; width: 34px; height: 34px; border-radius: 50%; overflow: hidden; background: #fff; } .face img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--muted)); }
@@ -53,9 +54,11 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1
 .chip { display: inline-block; min-width: 22px; padding: 0 5px; border-radius: 9px; font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center; color: #fff; }
 .k-unknown { background: #67655f; } .k-claude { background: #b4552f; } .k-codex { background: #2a2925; box-shadow: 0 0 0 1px #77746b; } .k-agy { background: #3567d6; } .k-grok { background: #6b6862; } .k-claude-cli { background: #8a3b22; } .k-devin { background: #0f766e; }
 
-.session { display: flex; align-items: flex-start; gap: 11px; width: 310px; padding: 9px 12px 9px 10px; border-left: 3px solid var(--c); }
+.session { display: flex; align-items: flex-start; gap: 11px; width: 324px; padding: 9px 12px 9px 10px; border-left: 3px solid var(--c); }
 .session:hover { background: var(--raise); } .session .dot { margin-top: 5px; } .session.past { border-style: dashed; border-left-style: solid; padding-block: 7px; } .session.past b { font-weight: 500; }
 .session.on { border-color: var(--pick); box-shadow: 0 0 0 1px var(--pick); }
+/* opens the thread; it lies under the dot */
+.thread { width: 26px; height: 26px; padding: 4px; border: 0; border-radius: 8px; background: none; color: var(--muted); } .thread:hover { background: var(--rule); color: var(--ink); } .thread svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 .now { flex: 1; min-width: 0; font-weight: 600; color: var(--c); font-variant-numeric: tabular-nums; } .past .now { font-weight: 500; } .tally { flex: none; color: var(--soft); }
 progress { display: block; appearance: none; width: 100%; height: 4px; margin-top: 5px; border: 0; border-radius: 2px; overflow: hidden; background: var(--rule); } progress::-webkit-progress-bar { background: var(--rule); } progress::-webkit-progress-value { background: var(--green); } progress::-moz-progress-bar { background: var(--green); }
 .act { display: block; margin-top: 5px; font: 11px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--muted); } .act:empty { display: none; }
@@ -66,12 +69,12 @@ progress { display: block; appearance: none; width: 100%; height: 4px; margin-to
 
 .group { width: 210px; padding: 9px; } .group.on { border-color: color-mix(in srgb, var(--pick) 55%, var(--rule)); }
 .node header { display: flex; align-items: center; gap: 8px; margin: 0 3px 7px; } .node header b { flex: 1; min-width: 0; }
-.agent { --c: var(--muted); position: relative; display: flex; align-items: center; gap: 10px; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 9px; background: var(--raise); } .agent + .agent { margin-top: 6px; } .agent small { display: block; color: var(--muted); } .agent.acts { --c: var(--amber); border-color: var(--amber); } .agent.acts .spin { left: 5px; top: 4px; }
+.agent { --c: var(--muted); position: relative; display: flex; align-items: center; gap: 10px; padding: 6px 9px; border: 1px solid var(--rule); border-radius: 9px; background: var(--raise); } .agent + .agent { margin-top: 6px; } .agent small { display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; color: var(--muted); } .clock { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--c); } .agent.acts { --c: var(--amber); border-color: var(--amber); } .agent.acts .spin { left: 5px; top: 4px; }
 .group.on .agent:not(.acts) .dot { background: var(--green); }
 .you { width: 90px; border: 0; background: none; text-align: center; } .you .face { width: 64px; height: 64px; margin: 0 auto 6px; border: 3px solid var(--pick); box-shadow: 0 0 22px color-mix(in srgb, var(--pick) 30%, transparent); }
 .rest { width: max-content; padding: 5px 12px; color: var(--muted); border-style: dashed; font-size: 12px; } .rest:hover { color: var(--ink); }
 
-.issues { width: 280px; padding: 10px; border: 1.5px solid var(--pick); border-radius: 14px; background: color-mix(in srgb, var(--panel) 60%, transparent); } .issues p { margin: 4px; color: var(--muted); } .issues header a { color: var(--soft); font-size: 12px; }
+.issues { width: 280px; padding: 10px; border: 1.5px solid var(--pick); border-radius: 14px; background: color-mix(in srgb, var(--panel) 60%, transparent); } .issues p { margin: 4px; color: var(--muted); } .issues header button, aside h1 button { padding: 2px 8px; border: 1px solid var(--rule); border-radius: 7px; background: var(--raise); color: var(--soft); font-size: 12px; font-weight: 400; } .issues header button:hover, aside h1 button:hover { color: var(--ink); border-color: var(--muted); }
 .issue { display: flex; align-items: flex-start; gap: 9px; padding: 7px 9px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); } .issue + .issue { margin-top: 6px; } .issue small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .issue.settled { border-style: dashed; padding-block: 5px; } .issue.settled b { font-weight: 500; color: var(--soft); } .issues > button { width: 100%; margin-top: 6px; padding: 5px; border: 0; border-radius: 8px; background: none; color: var(--muted); } .issues > button:hover { background: var(--raise); }
 .issues h3 { margin: 12px 4px 6px; font-size: 12px; } .ran { display: flex; gap: 8px; padding: 2px 4px; font-size: 11px; color: var(--muted); } .ran code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px ui-monospace, "SF Mono", Menlo, Consolas, monospace; color: var(--soft); }
@@ -81,22 +84,29 @@ progress { display: block; appearance: none; width: 100%; height: 4px; margin-to
 .fly { position: absolute; left: 0; top: 0; z-index: 3; offset-rotate: 0deg; box-shadow: 0 0 0 2px var(--bg), 0 0 14px color-mix(in srgb, var(--pick) 60%, transparent); pointer-events: none; }
 
 aside { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--rule); }
-aside h1 { margin: 6px 14px 8px; font-size: 14px; } .tabs { display: flex; gap: 4px; padding: 0 10px 8px; border-bottom: 1px solid var(--rule); }
+aside h1 { display: flex; align-items: center; justify-content: space-between; margin: 6px 14px 8px; font-size: 14px; } .tabs { display: flex; gap: 4px; padding: 0 10px 8px; border-bottom: 1px solid var(--rule); }
 .tabs button { padding: 5px 9px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-weight: 600; white-space: nowrap; font-size: 12px; } .tabs button[aria-pressed=true] { background: var(--raise); color: var(--ink); } .tabs small { margin-left: 2px; font-weight: 500; }
 .log { flex: 1; min-height: 0; overflow-y: auto; } .older { width: 100%; padding: 10px; border: 0; background: none; color: var(--muted); } .older:hover { color: var(--ink); } .log p { margin: 16px; color: var(--muted); }
 .entry { display: block; width: 100%; padding: 7px 14px; border: 0; border-bottom: 1px solid var(--rule); background: none; text-align: left; } .entry:hover, .entry[aria-current=true] { background: var(--raise); } .entry[aria-current=true] { box-shadow: inset 2px 0 var(--pick); } .entry:focus-visible { outline-offset: -2px; }
 .head { display: flex; align-items: center; gap: 7px; } .head time { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; } .head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--c); }
 .entry .line { padding-left: 15px; } .entry .text { flex: 1; min-width: 0; color: var(--soft); } .text b { color: var(--ink); }
 
+/* the shipped pages over the map (popup.css gives them this look) */
+#popup { width: min(1240px, 94vw); height: 92dvh; max-width: none; max-height: none; padding: 0; border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); color: var(--ink); overflow: hidden; box-shadow: 0 24px 80px rgb(0 0 0 / .5); } body:has(#popup[open]) .pill { color: var(--muted); background: none; } #popup::backdrop { background: rgb(5 6 8 / .62); }
+#popup iframe { display: block; width: 100%; height: 100%; border: 0; }
+#popup .close { position: absolute; right: 18px; top: 8px; width: 32px; height: 32px; padding: 0; border: 1px solid var(--rule); border-radius: 8px; background: var(--raise); font-size: 19px; line-height: 1; } #popup .close:hover { border-color: var(--muted); }
+
 /* no room for three columns of work and a log beside them: the log goes under the map */
 @media (max-width: 1060px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 32%; } aside { border-left: 0; border-top: 1px solid var(--rule); } }
 /* a phone: the same boxes one under another, each folder with its sessions, the page scrolls */
 @media (max-width: 760px) {
-  body { height: auto; } .top { flex-wrap: wrap; height: auto; padding: 8px 12px; } .top nav { flex: 1 0 100%; height: 30px; } .where { display: none; } .top select { flex: 1; min-width: 0; max-width: none; }
+  body { height: auto; } .top { flex-wrap: wrap; height: auto; padding: 8px 12px; } .top nav { flex: 1 0 100%; height: 30px; } .where { display: none; } .top select { flex: 1; min-width: 0; max-width: none; } .top { gap: 6px; } .top :is(select, button) { padding: 0 7px; font-size: 12px; }
   main { display: block; } .strip { grid-template-columns: 1fr 1fr; gap: 1px; margin: 4px 12px 0; border-radius: 8px; overflow: hidden; background: none; } .strip span { background: var(--c); line-height: 24px; } .strip .b-work { background: var(--navy); } [data-theme=light] .strip span { color: #fff; }
   .rings { justify-content: flex-start; padding: 12px; gap: 10px 20px; }
   .map { overflow: visible; touch-action: auto; cursor: auto; user-select: auto; padding: 0 12px 16px; } .map:active { cursor: auto; } .zoom, #edges, .you, .fly { display: none; } .note { position: static; margin: 30px 0; }
   .world { position: static; transform: none !important; } .node { position: relative; transform: none !important; width: 100%; margin-top: 8px; } .group { margin-top: 18px; } .rest { width: auto; }
+  .thread { position: relative; display: block; transform: none !important; width: 34px; height: 34px; padding: 7px; margin: -40px 6px 14px auto; } .session { padding-right: 46px; }
+  #popup { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
   aside { border-top: 1px solid var(--rule); } .log { max-height: 70dvh; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

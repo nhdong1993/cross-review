@@ -44,7 +44,9 @@ try {
   d = await startV2({ root, tickMs: 200, queue });
   chrome = await launchChrome(bin, path.join(tmp, "chrome"));
   let p = await chrome.newPage(1440, 860);
-  const watch = page => page.call("Page.addScriptToEvaluateOnNewDocument", { source: "window.errs=[];addEventListener('error',e=>errs.push(e.message));addEventListener('unhandledrejection',e=>errs.push(String(e.reason)));addEventListener('securitypolicyviolation',e=>errs.push('csp '+e.violatedDirective))" });
+  const watch = page => page.call("Page.addScriptToEvaluateOnNewDocument", { source: "window.errs=[];addEventListener('error',e=>errs.push(e.message));addEventListener('unhandledrejection',e=>errs.push(String(e.reason)));addEventListener('securitypolicyviolation',e=>errs.push('csp '+e.violatedDirective));"
+    // the streams a page opened, and the server's list of live sessions: it can come well after the past one it belongs to
+    + "const add=EventSource.prototype.addEventListener;EventSource.prototype.addEventListener=function(n,f){(window.streams||=new Set).add(this);add.call(this,n,n==='live'?e=>setTimeout(f,window.slow||0,e):f)}" });
   await watch(p);
   const texts = sel => p.evaluate(`[...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent)`);
   const click = sel => p.evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
@@ -98,6 +100,18 @@ try {
   await shot("dark");
   await clean("map");
 
+  // the one that answers has a clock too, on its card and on its agent
+  assert.match(await p.evaluate("document.querySelector('.session[data-s=\"shop-web/review-impl-20261222-002\"] .now').textContent"), /^Answering \d+:\d\d$/);
+  assert.match(await p.evaluate("document.querySelector('.agent.acts small').textContent"), /^1 session\d+:\d\d$/);
+  await p.evaluate("window.was = document.querySelector('.agent.acts .clock').textContent");
+  await p.waitFor("(c => c !== was && document.querySelector('.session[data-s=\"shop-web/review-impl-20261222-002\"] .now').textContent === `Answering ${c}`)(document.querySelector('.agent.acts .clock').textContent)");
+  // hours are told as such; at ten of them the words take a second line, and the cards below make room
+  await p.evaluate(`(() => { const [m, s] = document.querySelector('${CART} .now').textContent.match(/\\d+/g).map(Number), on = (35998 - m * 60 - s) * 1000; window.real = Date.now; Date.now = () => real() + on; })()`);
+  await p.waitFor(`/^Working 10:00:0\\d$/.test(document.querySelector('${CART} .now').textContent)`);
+  assert.equal(await overlaps(), 0, "no card lies on another past ten hours");
+  await p.evaluate("Date.now = real");
+  await p.waitFor(`/^Working \\d:\\d\\d$/.test(document.querySelector('${CART} .now').textContent)`);
+
   // the review comes back: its slips fly, the counts and the log follow, the map stays where it is
   cart({ rounds: [r1, { status: "completed", started: now - 250, elapsed: 200, review: issue(8) + verdict("REVISE", "One is left.") }] });
   await p.waitFor("document.querySelectorAll('.fly').length > 1");
@@ -131,7 +145,7 @@ try {
   // dragging moves the map and picks nothing; Fit brings it back
   const at = () => p.evaluate("document.querySelector('#world').style.transform"), home = await at(), on = await p.evaluate("document.querySelector('.session.on').dataset.s");
   const mouse = (type, x, y) => p.call("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
-  const [x, y] = await p.evaluate("(b => [b.left + 60, b.top + 12])(document.querySelector('.session:not(.on)').getBoundingClientRect())");
+  const [x, y] = await p.evaluate("(b => [b.left + 60, b.top + 12])([...document.querySelectorAll('.session:not(.on)')].map(e => e.getBoundingClientRect()).find(b => b.top > document.querySelector('#map').getBoundingClientRect().top))");
   await mouse("mousePressed", x, y); await mouse("mouseMoved", x - 60, y + 20); await mouse("mouseReleased", x - 60, y + 20);
   assert.notEqual(await at(), home);
   assert.equal(await p.evaluate("document.querySelector('.session.on').dataset.s"), on);
@@ -162,9 +176,9 @@ try {
   await p.call("Emulation.setDeviceMetricsOverride", { width: 900, height: 480, deviceScaleFactor: 1, mobile: false });
   await click(CART);
   await click('[data-zoom="0"]');
-  assert.ok(await p.evaluate("document.querySelector('.issues a').getBoundingClientRect().top < document.querySelector('#map').getBoundingClientRect().top"), "it starts out of sight");
+  assert.ok(await p.evaluate("document.querySelector('.issues [data-open]').getBoundingClientRect().top < document.querySelector('#map').getBoundingClientRect().top"), "it starts out of sight");
   await p.evaluate("document.querySelector('#folder').focus()");
-  for (const goal of [".issues a", ".issues > button"]) {
+  for (const goal of [".issues [data-open]", ".issues > button"]) {
     for (let i = 0; i < 40 && !await p.evaluate(`document.activeElement.matches('${goal}')`); i++) for (const type of ["keyDown", "keyUp"]) await p.call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
     await nap(200);
     assert.ok(await p.evaluate(`(() => { const a = document.activeElement.getBoundingClientRect(), m = document.querySelector('#map').getBoundingClientRect(); return document.activeElement.matches('${goal}') && a.top >= m.top && a.bottom <= m.bottom && a.left >= m.left })()`), `${goal} is in sight when the keyboard reaches it`);
@@ -174,9 +188,127 @@ try {
   // on a phone a line of the log brings its session into sight
   await p.evaluate("[...document.querySelectorAll('.entry')].find(e => /Harvest/.test(e.textContent)).click()");
   await p.waitFor("(b => b.top >= 0 && b.bottom <= innerHeight)(document.querySelector('.session.on').getBoundingClientRect())");
-  // the whole conversation, on the shipped dashboard's page
-  await p.goto(await p.evaluate("document.querySelector('.issues a').href"));
-  await p.waitFor("document.querySelector('#d-title')?.textContent === 'Harvest report by week' && document.querySelector('#thread .m')");
+
+  // ---------- the popup: a thread and the list, on the shipped pages in the map's look ----------
+  const size = (w, h) => p.call("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+  const inside = expr => p.evaluate(`(w => { const { document, location, getComputedStyle, innerWidth, errs } = w; return ${expr}; })(document.querySelector('#popup iframe').contentWindow)`);
+  const until = expr => p.waitFor(`(w => { const { document, location, getComputedStyle, innerWidth, errs } = w; return ${expr}; })(document.querySelector('#popup iframe').contentWindow)`, 15000);
+  const press = async q => { await p.evaluate(`(e => { e.focus(); e.click(); })(document.querySelector(${JSON.stringify(q)}))`); };
+  const key = async k => { for (const type of ["keyDown", "keyUp"]) await p.call("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27 }[k] }); };
+  const closed = "!document.querySelector('#popup').open && !document.querySelector('#popup iframe')";
+  const boards = () => p.evaluate("[...streams].filter(s => s.readyState !== 2).length");
+  const focused = () => p.evaluate("document.activeElement.dataset.open || document.activeElement.tagName");
+  const open = (ws, id) => `#/s/${encodeURIComponent(ws)}/${id}`;
+  await size(1440, 860);
+  await click("#theme");
+  const pear = more => put("services/pear-api", "review-impl-20261222-001", { title: "Pear prices in one call", caller: CX, ago: 300, rounds: [{ status: "completed", started: now - 290, elapsed: 100, acts: acts(3), review: issue(1) + issue(2) + verdict("REVISE", "Two gaps.") }], ...more });
+  pear();
+  const PEAR = open("services/pear-api", "review-impl-20261222-001"), THREAD = `.thread[data-open="${PEAR}"]`;
+  await p.waitFor(`document.querySelector('${THREAD}')`, 20000);
+  const steps = await p.evaluate("history.length");
+  // from the card of a session nobody picked: its own thread, and the page stays
+  const shownOne = await p.evaluate("document.querySelector('.session.on').dataset.s");
+  await press(THREAD);
+  await until("document.querySelector('#d-title').textContent === 'Pear prices in one call' && document.querySelectorAll('#thread .finding').length === 2");
+  assert.deepEqual([await p.evaluate("location.pathname"), await inside("location.pathname"), await boards()], ["/v3/", "/v1/v3", 0], "the map's stream rests: a browser has six for one address");
+  assert.equal(await p.evaluate("document.querySelector('.session.on').dataset.s"), shownOne);
+  await inside("document.querySelector('[data-past]').click()");
+  await until("/Read 2 files/.test(document.querySelector('#past-1').textContent)");
+  await inside("document.querySelector('[data-prompt]').click()");
+  await until("/Invented prompt/.test(document.querySelector('#prompt-1')?.textContent)");
+  await shot("thread");
+  // the list and back again: its search stays, and the browser's way back is not filled with steps
+  await inside("document.querySelector('.crumbs a').click()");
+  await until("document.querySelectorAll('#active tr[data-go]').length === 3 && document.querySelectorAll('#history tr[data-go]').length");
+  await inside("(e => { e.value = 'Harvest'; e.dispatchEvent(new Event('input', { bubbles: true })); })(document.querySelector('#f-search'))");
+  await inside("document.querySelector('#history tr[data-go]').click()");
+  await until("document.querySelector('#d-title').textContent === 'Harvest report by week' && document.querySelector('#thread .m')");
+  await inside("document.querySelector('.crumbs a').click()");
+  await until("document.querySelector('#sessions').classList.contains('on')");
+  assert.deepEqual([await inside("document.querySelector('#f-search').value"), await inside("location.pathname + location.hash"), await p.evaluate("history.length")], ["Harvest", "/v1/v3#/", steps]);
+  // one that is gone says so, without the facts of the one before
+  await inside(`location.replace("/v1/v3${open("orchard", "review-impl-20261222-099")}")`);
+  await until("document.querySelector('#thread .notfound')");
+  assert.deepEqual([await inside("getComputedStyle(document.querySelector('#detail aside')).display"), await inside("document.querySelector('.crumbs a').getClientRects().length")], ["none", 1]);
+  // Escape typed inside it closes it, and the keyboard is where it was
+  await inside("document.querySelector('.crumbs a').focus()");
+  await p.evaluate("document.querySelector('#popup iframe').focus()");
+  await key("Escape");
+  await p.waitFor(closed);
+  await p.waitFor("document.querySelector('#pill').textContent === 'Live'");
+  assert.deepEqual([await focused(), await boards()], [PEAR, 1]);
+
+  // closed, opened and closed in one breath: one frame, one stream, never two
+  await p.evaluate(`(() => { const o = document.querySelector('${THREAD}'), x = document.querySelector('#popup .close'); o.click(); x.click(); o.click(); })()`);
+  await until("document.querySelector('#thread .m')");
+  await nap(300);
+  assert.deepEqual([await p.evaluate("document.querySelectorAll('#popup iframe').length"), await boards(), await p.evaluate("document.querySelector('#pill').textContent")], [1, 0, "Paused"]);
+  await p.evaluate(`(() => { const o = document.querySelector('${THREAD}'), x = document.querySelector('#popup .close'); x.click(); o.click(); x.click(); })()`);
+  await p.waitFor(`${closed} && document.querySelector('#pill').textContent === 'Live'`);
+  await nap(300);
+  assert.deepEqual([await p.evaluate("document.querySelectorAll('#popup iframe').length"), await boards()], [0, 1]);
+
+  // what happened meanwhile is on the map, but does not fly in late; the keyboard stays with the session though the panel was drawn anew
+  await click(CART);
+  await p.evaluate("window.slow = 200; window.flew = 0; new MutationObserver(l => { flew += l.flatMap(m => [...m.addedNodes]).filter(e => e.classList?.contains('fly')).length; }).observe(document.querySelector('#world'), { childList: true })");
+  await press(".issues [data-open]");
+  await until("document.querySelector('#d-title').textContent === 'Move the cart to the new checkout'");
+  const r2 = { status: "completed", started: now - 250, elapsed: 200, review: issue(8) + verdict("REVISE", "One is left.") }, again = [fixes, "## FIXED_ITEMS\nISSUE-8: fixed\n"];
+  fs.rmSync(path.join(root, "shop-web", ".cross-review", "sessions", "review-impl-20261222-001", "final.txt")); // as the runner does when a round starts
+  cart({ inputs: again, state: { pid }, rounds: [r1, r2, { status: "running", started: now - 20, elapsed: 0, acts: acts(2) }] });
+  await until("document.querySelector('#status').classList.contains('running')"); // the thread itself is live
+  await p.evaluate("document.querySelector('#popup .close').click()");
+  await p.waitFor(`${closed} && document.querySelector('${CART}').classList.contains('b-work')`);
+  await nap(500);
+  assert.deepEqual([await p.evaluate("flew"), await focused()], [0, open("shop-web", "review-impl-20261222-001")]);
+  cart({ inputs: again, rounds: [r1, r2, { status: "completed", started: now - 20, elapsed: 15, review: verdict("REVISE", "Nearly.") }] });
+  await p.waitFor("flew > 0");
+  assert.match(await p.evaluate(`document.querySelector('${CART} .now').textContent`), /^(Answering|Reading the answer) \d+:\d\d$/);
+
+  // the map kept to what runs, and the session it was opened from ended: the keyboard goes to the list's button
+  await click("#running");
+  await press(THREAD);
+  await until("document.querySelector('#thread .m')");
+  pear({ meta: "APPROVE", state: { ended_at: now - 100, end_outcome: "finalized" }, rounds: [{ status: "completed", started: now - 290, elapsed: 100, review: verdict("APPROVE", "Fine.") }] });
+  await until("document.querySelector('#status').classList.contains('approve')");
+  for (const type of ["mousePressed", "mouseReleased"]) await p.call("Input.dispatchMouseEvent", { type, x: 4, y: 400, button: "left", clickCount: 1 }); // beside the popup
+  await p.waitFor(`${closed} && !document.querySelector('${THREAD}')`);
+  await nap(500);
+  assert.equal(await focused(), "#/");
+  await click("#running");
+
+  // both pages in both looks, on every width, with words that have no place to break
+  const LONG = `packages/${"checkout_".repeat(12)}service/src/index.js`;
+  const SESSIONS = path.join(root, "harbor-app", ".cross-review", "sessions");
+  writeSession(SESSIONS, "review-impl-20261222-009", { skill: "review-impl", mode: "branch", created: now - 200, state: { caller: CC, model: "gpt-6.3-astra", effort: "xhigh" },
+    inputs: [`BASE_BRANCH: feat/${LONG}\n\n## USER_REQUEST\nMove ${LONG}\n\n| Point | Source | Tried |\n|---|---|---|\n| ${LONG} | ${LONG} | both sides |\n`, `## FIXED_ITEMS\nISSUE-1: ${LONG} — fixed\n`],
+    rounds: [{ status: "completed", started: now - 190, elapsed: 50, review: issue(1).replace("Invented.", LONG) + verdict("REVISE", LONG) }, { status: "completed", started: now - 90, elapsed: 50, review: issue(1) + verdict("REVISE", "Again.") }] });
+  const WIDE = `.thread[data-open="${open("harbor-app", "review-impl-20261222-009")}"]`;
+  await p.waitFor(`document.querySelector('${WIDE}')`, 20000);
+  const light = () => inside("getComputedStyle(document.body).backgroundColor.match(/\\d+/g).slice(0, 3).every(c => c > 200)");
+  for (const [w, h] of [[1440, 860], [1186, 662], [820, 1000], [390, 844]]) {
+    await size(w, h);
+    for (const look of ["dark", "light"]) {
+      assert.equal(await p.evaluate("document.documentElement.dataset.theme"), look);
+      for (const [name, from, ready] of [["list", '#all', "document.querySelector('#history tr[data-go]')"], ["thread", WIDE, "document.querySelector('#thread .finding')"]]) {
+        await press(from);
+        await until(ready);
+        await nap(100);
+        assert.equal(await light(), look === "light", `${name} ${w}: the ${look} look`);
+        assert.ok(await inside("document.documentElement.scrollWidth <= innerWidth"), `${name} ${w}: no sideways scroll`);
+        if (name === "thread") assert.deepEqual(await inside("[document.querySelector('#d-meta').textContent.includes('feat/packages'), ...[...document.querySelectorAll('#thread .tbl')].map(e => e.scrollWidth > e.clientWidth)]"), [true, true], `${w}: the long branch, and a wide table that scrolls in its own box`);
+        if (name === "list") assert.ok(await inside("Math.min(...[...document.querySelectorAll('.sessions td:nth-child(3)')].filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect().width)) >= 200"), `${w}: room for the titles`);
+        // the same facts on every width: result, who, title, rounds, issues, model, time, when
+        if (name === "list") assert.deepEqual(await inside("[...document.querySelector('#history tr[data-go]').cells].filter(e => e.getClientRects().length).length + document.querySelectorAll('#history tr:first-child .duo').length - [...document.querySelectorAll('#history tr:first-child .duo')].filter(e => e.getClientRects().length).length"), 9, `${w}: every fact, once`);
+        assert.equal(await inside("errs.join()"), "", `${name} ${w}: no errors`);
+        await shot(`popup-${name}-${look}-${w}`);
+        await key("Escape");
+        await p.waitFor(closed);
+      }
+      await click("#theme");
+    }
+    await clean(`popup ${w}`);
+  }
   await p.call("Page.close");
 
   // ---------- sessions that change sides, folders with awkward names, long logs ----------
@@ -193,13 +325,15 @@ try {
   fs.mkdirSync(never, { recursive: true });
   fs.writeFileSync(path.join(never, "state.json"), JSON.stringify({ skill_name: "review-impl", round: 0, created_at: now - 60, ended_at: now - 50, reviewer: "codex" }));
   one("beta", "002", { title: "Waits for its agent", ago: 110, rounds: [asked] });
+  one("beta", "003", { title: "Waits longer", ago: 500, rounds: [{ ...asked, started: now - 450 }] });
+  one("delta", "001", { title: "Reads the answer", ago: 105, inputs: ["## FIXED_ITEMS\nISSUE-1: fixed\n"], rounds: [{ ...asked, elapsed: 20 }, { status: "completed", started: now - 60, elapsed: 10, review: verdict("REVISE", "Nothing new.") }] });
+  one("delta", "003", { title: "Asked by an odd one", caller: { name: "client\rpreview" }, ago: 103, rounds: [asked] }); // HTML makes a line feed of that
+  one("delta", "002", { title: "Stopped halfway", ago: 100, rounds: [{ status: "stopped", started: now - 95, elapsed: 20 }] });
   for (let i = 1; i <= 130; i++) one("folders", String(i).padStart(3, "0"), { title: `Old change ${i}`, ago: 4000 + i * 10, rounds: [{ status: "completed", started: now - 4000 - i * 10, elapsed: 5, review: verdict("APPROVE", "Fine.") }], meta: "APPROVE", state: { ended_at: now - 3900 - i * 10 } });
   for (let i = 1; i <= 7; i++) one(`small-${i}`, "001", { title: `Small ${i}`, ago: 9000 + i, rounds: [{ status: "completed", started: now - 9000, elapsed: 5, review: verdict("APPROVE", "Fine.") }], meta: "APPROVE", state: { ended_at: now - 8900 } });
   d2 = await startV2({ root: other, tickMs: 200, queue: () => null, now: clock });
   p = await chrome.newPage(1440, 860);
   await watch(p);
-  // the server's list of live sessions can come well after the past one it belongs to
-  await p.call("Page.addScriptToEvaluateOnNewDocument", { source: "const add=EventSource.prototype.addEventListener;EventSource.prototype.addEventListener=function(n,f){add.call(this,n,n==='live'?e=>setTimeout(f,window.slow||0,e):f)}" });
   await p.goto(d2.url);
   await p.waitFor("document.querySelector('.modes a[href=\"/v3/\"]')");
   await click('.modes a[href="/v3/"]');
@@ -210,6 +344,30 @@ try {
   assert.deepEqual(await p.evaluate(`(e => [e.querySelector('.act').textContent, e.querySelector('.run span').textContent, e.querySelector('.run span').title])(${card("Second round")}[0])`), ["", "gpt-6.3-astra", "acme/very-long-provider-name/gpt-6.3-astra"], "round 1's activity is not round 2's");
   assert.ok(await p.evaluate(`document.querySelector('.session[data-s="beta/review-impl-20261222-001"]').classList.contains('b-stuck')`), "a review that never began does not work");
   assert.deepEqual(await p.evaluate("[...document.querySelectorAll('.entry[data-s=\"beta/review-impl-20261222-001\"]')].map(e => e.querySelector('.text').textContent)"), ["stopped"]);
+  // two of its sessions wait for the same agent: its clock is that of the longer one
+  assert.ok(await p.evaluate(`(small => small.textContent === '2 sessions' + ${card("Waits longer")}[0].querySelector('.now').textContent.replace('Answering ', ''))([...document.querySelectorAll('.group')].find(g => g.querySelector('header b').textContent === 'beta').querySelector('.acts small'))`));
+  assert.match(await p.evaluate(`${card("Reads the answer")}[0].querySelector('.now').textContent`), /^Reading the answer \d+:\d\d$/);
+  await p.evaluate(`window.was = ${card("Reads the answer")}[0].querySelector('.now').textContent`);
+  await p.waitFor(`${card("Reads the answer")}[0].querySelector('.now').textContent !== was`);
+
+  // only what runs: worked on, answered, read or silent, not a stopped or an ended one; the numbers above stay whole
+  const cards = async () => (await texts(".session b")).sort();
+  const picked = () => p.evaluate("[document.querySelector('.session.on b')?.textContent, document.querySelectorAll('.issues').length]");
+  const RUNS = ["Asked by an odd one", "Reads the answer", "Second round", "Waits for its agent", "Waits longer"], strip = await texts("#strip b");
+  await p.evaluate(`${card("Just approved")}[0].click()`);
+  assert.deepEqual([await p.evaluate("document.querySelector('#running').textContent"), await p.evaluate("document.querySelector('#running').getAttribute('aria-pressed')")], ["Running 5", "false"]);
+  await click("#running");
+  assert.deepEqual([await cards(), [...new Set(await texts(".entry .head b"))].sort(), await texts("#strip b"), await picked()], [RUNS, RUNS, strip, ["Second round", 1]]);
+  await click("#running");
+  assert.deepEqual([(await cards()).includes("Stopped halfway"), await picked()], [true, ["Just approved", 1]], "what was picked is back");
+  // nothing runs in this folder: it says so, and how to see the rest
+  await click("#running");
+  await p.evaluate("(s => { s.value = 'folders'; s.onchange(); })(document.querySelector('#folder'))");
+  assert.deepEqual([await cards(), await p.evaluate("document.querySelector('#note').hidden"), await p.evaluate("document.querySelector('#note').textContent")], [[], false, "Nothing is running right now. Show all"]);
+  await click("#note button");
+  assert.deepEqual([(await cards()).length, await p.evaluate("document.querySelector('#running').getAttribute('aria-pressed')"), await p.evaluate("document.activeElement.id")], [3, "false", "running"], "the newest, picked, and two more");
+  await p.evaluate("(s => { s.value = ''; s.onchange(); })(document.querySelector('#folder'))");
+
   // the log shows more on request
   const older = "document.querySelector('.log .older')";
   assert.equal((await texts(".entry")).length, 100);
@@ -219,7 +377,7 @@ try {
   await click('[data-more="ws:folders"]');
   assert.deepEqual([await p.evaluate("document.querySelectorAll('.session[data-s^=\"folders/\"]').length"), await p.evaluate("Boolean(document.querySelector('[data-more=\"folders\"]'))")], [22, true]);
   await click('[data-more="folders"]');
-  assert.equal((await texts(".group")).length, 11);
+  assert.equal((await texts(".group")).length, 12);
 
   // ten minutes on: the approved one is past now, and still one card; the one that waits is silent, on the map and in the log
   await p.evaluate(`${card("Just approved")}[0].click()`);
@@ -231,6 +389,15 @@ try {
   assert.equal(await twice(), 0, "one card and one panel for a session that changed sides");
   assert.ok(await p.evaluate(`${card("Just approved")}[0].classList.contains('on')`), "it stays picked");
   assert.match(await p.evaluate(`${card("Waits for its agent")}[0].querySelector('.now').textContent`), /^Silent for/);
+  // a silent one still runs; one that ends leaves, and the next one is picked
+  await click("#running");
+  assert.deepEqual(await cards(), RUNS);
+  await p.evaluate(`${card("Second round")}[0].click()`);
+  one("alpha", "002", { title: "Second round", ago: 110, inputs: ["## FIXED_ITEMS\nISSUE-1: fixed\n"], meta: "APPROVE", state: { ended_at: now + 1290, end_outcome: "finalized" }, rounds: [{ ...asked, elapsed: 6 }, { status: "completed", started: now - 94, elapsed: 60, review: verdict("APPROVE", "Fine.") }] });
+  await p.waitFor(`${card("Second round")}.length === 0`);
+  assert.deepEqual([await cards(), (await picked())[1]], [RUNS.filter(t => t !== "Second round"), 1]);
+  await click("#running");
+  await p.evaluate(`${card("Just approved")}[0].click()`);
   await click('[data-tab="stuck"]');
   assert.ok((await texts(".entry")).some(t => /Waits for its agent.*has not answered since/.test(t)));
   await click('[data-tab="all"]');

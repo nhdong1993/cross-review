@@ -1,0 +1,41 @@
+/* The shipped session pages inside v3's popup: their own layout, v3's colours, type and corners. The shipped stylesheet runs on
+   these variables; what it colours by hand is set below. Dark or light comes from the page around the frame. */
+:root {
+  --paper: #fff; --sheet: #f6f7f9; --ink: #17191d; --soft: #444a55; --muted: #667080; --rule: #d9dde4; --rule2: #eceff3;
+  --blue: #2456d6; --rust: #a8481c; --green: #1f7a43; --amber: #8f5b00; --red: #c02f2f; --plum: #63458f;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif; --serif: var(--sans);
+  --head: 46px; color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --paper: #14161a; --sheet: #1b1e23; --ink: #f1f2f4; --soft: #b9bec7; --muted: #8a909b; --rule: #2c3138; --rule2: #22262c;
+  --blue: #6f9bff; --rust: #ef9a6d; --green: #62d68c; --amber: #f3b13f; --red: #f26b6b; --plum: #c0a4ea;
+  color-scheme: dark;
+} }
+body { zoom: .93; }
+.whole main.wrap { max-width: none; padding: 14px 28px 28px; }
+h1 { font-size: 20px; } h2 { font-size: 15px; } #sessions h1 { padding-right: 50px; }
+/* the way back stays in reach in a long thread; the popup's cross lies at its right end */
+.crumbs { position: sticky; top: 0; z-index: 3; margin: -14px -28px 10px; padding: 14px 80px 10px 28px; background: var(--paper); border-bottom: 1px solid var(--rule2); }
+.crumbs a { font-weight: 600; }
+/* a long path or branch breaks; plain words in a table stay whole, which scrolls in its own box */
+#d-title, #d-meta, .bubble { overflow-wrap: anywhere; } .bubble .tbl { overflow-wrap: break-word; }
+/* until a session is read, and when it cannot be, the facts beside it are those of the one before */
+#status:empty { display: none; } #status:empty ~ .grid aside { display: none; }
+
+select, input[type=text], pre, .act .raw { border-radius: 8px; } th { border-color: var(--rule); } code { border-radius: 4px; }
+.bubble { border-radius: 11px; } .status { border-radius: 2px; } .eff { border-radius: 4px; }
+.m.r .bubble, .m.r .mark:has(img) { background: color-mix(in srgb, var(--blue) 10%, var(--paper)); border-color: color-mix(in srgb, var(--blue) 26%, var(--rule)); }
+.m.us .bubble, .m.us .mark:has(img) { background: color-mix(in srgb, var(--green) 10%, var(--paper)); border-color: color-mix(in srgb, var(--green) 26%, var(--rule)); }
+.chip.k-codex { box-shadow: 0 0 0 1px #77746b; } .chip.k-other, .chip.k-none { border-color: var(--muted); }
+@keyframes flash { from { background: color-mix(in srgb, var(--amber) 35%, transparent); } to { background: transparent; } }
+:focus-visible { outline: 2px solid light-dark(#5f8f00, #b6e64f); outline-offset: 2px; }
+
+@media (max-width: 760px) { .whole main.wrap { padding: 14px 16px 28px; } .crumbs { margin-inline: -16px; padding-left: 16px; } .grid { gap: 20px; } }
+/* no room for eight columns: a session is a few short lines, and nothing of it is left out */
+@media (max-width: 900px) {
+  #sessions :is(table, tbody) { display: block; } #sessions thead, #sessions .duo.sm { display: none; }
+  #sessions tr { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  #sessions .sessions tr:not(.empty) td:nth-child(n) { display: block; width: auto; max-width: none; min-width: 0; margin: 0; padding: 0; border: 0; text-align: left; }
+  #sessions .sessions td:nth-child(3) { order: -1; flex: 1 0 100%; } .sessions:has(#active) td:nth-child(4) { order: 1; flex: 1 0 100%; }
+  #history td:nth-child(4)::before { content: "Rounds "; } #history td:nth-child(5)::before { content: "Issues "; } #history .eff-line { display: inline-block; margin: 0 0 0 6px; }
+}
