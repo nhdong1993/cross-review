@@ -46,6 +46,7 @@ node video/build.mjs                                                # landing pa
 node skill-packs/cross-review/scripts/review-runner.js dashboard --root <temp fixture dir>   # dashboard by hand
 node dashboard-v2/server.mjs [--root D] [--port N] [--no-open]       # dashboard v2 (agents passing issues at a table): separate, read-only, not in the npm package
 node tests/dashboard-v2-ui.mjs                                      # dashboard v2 in headless Chrome (CHROME=<path>)
+node tests/dashboard-v3-ui.mjs                                      # dashboard v3 (dashboard-v3/, the sessions as a map; served by v2's server at /v3/) in headless Chrome
 ```
 
 Never test the installer against the real HOME; use a temporary `HOME` and `CODEX_HOME` (on Windows also `USERPROFILE`, which `os.homedir()` reads, and `npm_config_prefix`, where the command goes). Tests that start a review or the dashboard also set a temporary `HOME` (and `USERPROFILE`), so they never read or write the real `~/.cross-review/` (settings, avatars, `dashboard.json`). Run the dashboard in tests and screenshots with `--root` on a temp fixture dir; fixtures and screenshots use invented data only.

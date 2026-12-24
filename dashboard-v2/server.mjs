@@ -34,6 +34,7 @@ const V1_API = ["/api/session", "/api/activity", "/api/prompt", "/api/stream"];
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml" };
 // the only files the server hands out
 const STATIC = new Map([["/", "index.html"], ...["app.js", "timeline.js", "app.css"].map(f => [`/${f}`, f]),
+  ["/v3/", "../dashboard-v3/index.html"], ...["app.js", "app.css"].map(f => [`/v3/${f}`, `../dashboard-v3/${f}`]), // the same sessions as a map
   ["/icons.js", `${V1}/icons.js`], ["/v1/", `${V1}/index.html`], ["/v1/whole", `${V1}/index.html`], ["/v1/embed.css", "embed.css"],
   ...fs.readdirSync(path.join(HERE, V1), { recursive: true }).filter(f => TYPES[path.extname(f)]).map(f => [`/v1/${f.split(path.sep).join("/")}`, `${V1}/${f}`]),
   ...fs.readdirSync(path.join(HERE, "avatars")).filter(f => TYPES[path.extname(f)]).map(f => [`/avatars/${f}`, `avatars/${f}`])]);
