@@ -296,6 +296,57 @@ test("claude mcp add gets the node path and the server path as single arguments,
   }
 });
 
+// fnm puts <state dir>/fnm_multishells/<pid>_<time> on PATH, a link that goes with the shell (Windows: no bin/ in it)
+const PER_SHELL = "fnm_multishells/123_456";
+for (const [name, { onPath: entry, defaultAlias, relative, expected }] of Object.entries({
+  "fnm's per-shell link, default alias on the running Node: the alias": { onPath: PER_SHELL, defaultAlias: "running", expected: "alias" },
+  "the same link behind a doubled separator: the alias": { onPath: PER_SHELL.replace("/", "//"), defaultAlias: "running", expected: "alias" },
+  "the same link in other letter case: the alias": { onPath: PER_SHELL.toUpperCase(), defaultAlias: "running", expected: "alias" },
+  "a relative PATH entry and FNM_DIR: the alias as an absolute path": { onPath: PER_SHELL, defaultAlias: "running", relative: true, expected: "alias" },
+  "fnm's per-shell link, default alias on another Node: the running Node itself": { onPath: PER_SHELL, defaultAlias: "other", expected: "real" },
+  "fnm's per-shell link, no default alias: the running Node itself": { onPath: PER_SHELL, defaultAlias: null, expected: "real" },
+  "a plain PATH entry: that entry, even with fnm set up": { onPath: "plain", defaultAlias: "running", expected: "path" },
+  "a folder in fnm_multishells that fnm did not name: that entry": { onPath: "fnm_multishells/plain", defaultAlias: "running", expected: "path" },
+})) {
+  test(`registered Node path: ${name}`, { timeout: 600_000 }, () => {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "install-fnm-")));
+    const nodeIn = dir => dir + path.sep + (IS_WIN ? "node.exe" : path.join("bin", "node"));
+    const fnmDir = path.join(home, "fnm");
+    const installation = version => path.join(fnmDir, "node-versions", version, "installation");
+    const link = [home, "state", ...entry.split("/")].join(path.sep);
+    const bin = path.join(home, "fakes");
+    try {
+      write(nodeIn(installation("other")), "another node\n");
+      fs.mkdirSync(path.dirname(nodeIn(installation("running"))), { recursive: true });
+      fs.symlinkSync(process.execPath, nodeIn(installation("running")));
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.symlinkSync(installation("running"), link, "junction");
+      fs.mkdirSync(path.join(fnmDir, "aliases"));
+      const alias = path.join(fnmDir, "aliases", "default");
+      if (defaultAlias) fs.symlinkSync(installation(defaultAlias), alias, "junction");
+      fs.mkdirSync(bin);
+      // npm ci "works", so the server is registered; the real claude and codex stay out of it
+      writeFakeCli(bin, "npm", "");
+      writeFakeCli(bin, "claude", "");
+      writeFakeCli(bin, "codex", "process.exit(1);\n");
+      const env = {
+        ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex"), npm_config_prefix: path.join(home, "npm-global"),
+        FNM_DIR: relative ? path.join("..", "fnm") : fnmDir,
+        PATH: [path.dirname(nodeIn(relative ? `.${path.sep}${entry}` : link)), bin, process.env.PATH].join(path.delimiter),
+      };
+      const r = spawnSync(process.execPath, [INSTALLER], { cwd: path.join(home, "state"), env, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const want = { alias: nodeIn(alias), real: fs.realpathSync(process.execPath), path: nodeIn(link) }[expected];
+      const agy = JSON.parse(fs.readFileSync(path.join(home, ".gemini", "config", "mcp_config.json"), "utf8"));
+      assert.equal(agy.mcpServers["cross-review"].command, want);
+      const quoted = `'${want.replace(/'/g, `'\\''`)}'`;
+      if (!IS_WIN) assert.ok(fs.readFileSync(path.join(home, ".local", "bin", "cross-review"), "utf8").includes(`exec ${quoted} `), "the command runs the same Node");
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
 test("a HOME with an apostrophe gets a working cross-review command", { skip: process.platform === "win32", timeout: 600_000 }, () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "install-quote-"));
   const home = path.join(tmp, "user's home");

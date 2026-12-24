@@ -130,17 +130,28 @@ function commandExists(cmd) {
 }
 
 /**
- * Node binary for the MCP registration. Prefer the PATH entry (e.g. /opt/homebrew/bin/node)
- * when it is the node running this installer: versioned paths such as
- * /opt/homebrew/Cellar/node/<version>/bin/node disappear on upgrade.
+ * Node binary for the MCP registration and the cross-review command. Prefer the PATH entry
+ * (e.g. /opt/homebrew/bin/node) when it is the node running this installer: versioned paths such as
+ * /opt/homebrew/Cellar/node/<version>/bin/node disappear on upgrade. fnm's PATH entry is a link made
+ * for one shell (<state dir>/fnm_multishells/<pid>_<time>), so its default alias goes in instead when
+ * that is the running node, else the running node's real path.
  */
 function stableNodePath() {
   const found = run(IS_WIN ? 'where' : 'which', ['node'], { timeout: 5000 });
   const candidate = found.ok ? found.output.split(/\r?\n/)[0].trim() : '';
+  let node = process.execPath;
   try {
-    if (candidate && fs.realpathSync(candidate) === fs.realpathSync(process.execPath)) return candidate;
-  } catch { /* fall through */ }
-  return process.execPath;
+    if (candidate && fs.realpathSync(candidate) === fs.realpathSync(process.execPath)) node = candidate;
+  } catch { /* keep execPath */ }
+  // What follows the link is bin/node, or node.exe on Windows; the alias has the same layout
+  const inLink = path.resolve(node).match(/[\\/]fnm_multishells[\\/]\d+_\d+[\\/](.+)$/i)?.[1];
+  if (!inLink) return node;
+  const real = fs.realpathSync(process.execPath);
+  try {
+    const alias = path.resolve(process.env.FNM_DIR, 'aliases', 'default', inLink); // `fnm env` always sets FNM_DIR
+    if (fs.realpathSync(alias) === real) return alias;
+  } catch { /* no FNM_DIR or no default alias */ }
+  return real;
 }
 
 /**
