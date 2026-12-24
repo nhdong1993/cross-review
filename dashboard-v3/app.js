@@ -1,4 +1,4 @@
-// Dashboard v3: the reviews as a map. From left to right: you, the folders with the agents that called, their sessions with the
+// Dashboard v3: the reviews as a map. From left to right: you, the projects with the agents that called, their sessions with the
 // reviewer at work, and the issues of the picked one. It reads the streams of dashboard v2's server, which serves this page at /v3/.
 
 import { buildTimeline, fateOf, stateAt } from "/timeline.js";
@@ -20,7 +20,7 @@ const chip = a => `<span class="chip k-${a.face}">${esc(a.chip)}</span>`;
 const runOf = s => `<span class="run"><span title="${esc(s.model)}">${esc(s.model.split("/").at(-1))}</span>${s.effort ? `<em class="eff e-${esc(s.effort)}">${esc(s.effort)}</em>` : ""}</span>`;
 
 const BUCKETS = [["work", "Working"], ["turn", "Answering"], ["stuck", "Stuck or stopped"], ["done", "Done"]];
-// ended sessions of a folder, folders, issues, tests of a review and log lines shown before "more", and what each press of it adds
+// ended sessions of a project, projects, issues, tests of a review and log lines shown before "more", and what each press of it adds
 const QUIET = 2, FOLDERS = 6, ISSUES = 8, TESTS = 3, LOG = 100, STEP = 20;
 
 let live = null, past = null, queue = null;
@@ -52,10 +52,10 @@ function standing(s) {
   const open = issuesOf(x).some(([, i]) => !fateOf(i).settled);
   return ["turn", `${open ? "Answering" : "Reading the answer"} ${since(x.sentAt)}`];
 }
-/** Every session of the chosen folder and time, live ones first, the newest on top. */
+/** Every session of the chosen project and time, live ones first, the newest on top. */
 function shown() {
-  const hours = Number($("#span").value), from = hours ? nowS() - hours * 3600 : 0, ws = $("#folder").value; // "" while the folder asked for is away
-  const mine = s => !ws || s.ws === ws;
+  const hours = Number($("#span").value), from = hours ? nowS() - hours * 3600 : 0, of = $("#folder").value; // "" while the project asked for is away
+  const mine = s => !of || s.project === of;
   const now = live.filter(mine).map(s => {
     const x = fold(s), issues = issuesOf(x);
     const ended = Boolean(x.end) || s.over;
@@ -113,10 +113,11 @@ const threadOf = s => `#/s/${encodeURIComponent(s.ws)}/${encodeURIComponent(s.id
 const threadNode = ({ s }) => ({ id: `t:${s.key}`, tag: "button", cls: "thread", data: { open: threadOf(s) }, html: `<svg viewBox="0 0 24 24" role="img" aria-label="Open the thread of ${esc(s.title)}"><title>Open thread</title><path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12Z"/></svg>` });
 function sessionNode(e) {
   const { s } = e, tally = [e.rounds ? `Round ${e.rounds}` : "", e.live ? (e.issues ? `${e.settled}/${e.issues} settled` : "No issues yet") : e.issues ? count(e.issues, "issue") : "No issues"].filter(Boolean).join(", ");
+  const tree = s.tree ? `<span class="line"><span class="text tree" title="${esc(s.tree)}">in ${esc(s.tree)}</span></span>` : "";
   return {
     id: `s:${s.key}`, tag: "button", cls: `node session b-${e.bucket}${e.live ? "" : " past"}${s.key === sel ? " on" : ""}`, data: { s: s.key },
     // the words that change every second are written apart, or the ring would start over with them
-    html: `<span class="spin"></span>${face(s.worker)}<span class="txt"><b title="${esc(s.title)}">${esc(s.title)}</b><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span>${e.live ? `<span class="line wraps"><span class="now"></span><span class="tally">${tally}</span></span>${e.issues ? `<progress max="${e.issues}" value="${e.settled}"></progress>` : ""}${s.tests.length ? `<span class="line"><span>${testsOf(s)}</span></span>` : ""}<span class="act"></span>` : `<span class="line"><span class="now">${esc(s.label)}</span><span class="tally">${tally}</span></span>`}</span><i class="dot"></i>`,
+    html: `<span class="spin"></span>${face(s.worker)}<span class="txt"><b title="${esc(s.title)}">${esc(s.title)}</b><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span>${e.live ? `<span class="line wraps"><span class="now"></span><span class="tally">${tally}</span></span>${e.issues ? `<progress max="${e.issues}" value="${e.settled}"></progress>` : ""}${s.tests.length ? `<span class="line"><span>${testsOf(s)}</span></span>` : ""}${tree}<span class="act"></span>` : `<span class="line"><span class="now">${esc(s.label)}</span><span class="tally">${tally}</span></span>${tree}`}</span><i class="dot"></i>`,
   };
 }
 /** The reviewer's own test runs in this review, not the machine's. */
@@ -147,30 +148,30 @@ let plan = []; // [group, what stands beside it], top to bottom
 let links = []; // [id, from box, to box, class], drawn left to right
 const paths = new Map(); // link id → its curve, which a slip flies along
 function drawMap(list) {
-  const groups = [...Map.groupBy(list, e => e.s.ws)]; // the folder of the newest live session comes first
+  const groups = [...Map.groupBy(list, e => e.s.project)]; // the project of the newest live session comes first
   const open = groups.filter(([, es], n) => n < upTo("folders", FOLDERS) || es.some(e => e.live && !e.ended || e.s.key === sel));
   const out = [youNode];
   plan = [];
   links = [];
-  for (const [ws, es] of open) {
+  for (const [id, es] of open) {
     let quiet = 0;
-    const some = es.filter(e => !e.ended || e.s.key === sel || quiet++ < upTo(`ws:${ws}`, QUIET));
+    const some = es.filter(e => !e.ended || e.s.key === sel || quiet++ < upTo(`ws:${id}`, QUIET));
     const callers = [...new Map(es.map(e => [e.s.caller.id, e.s.caller])).values()];
     // since when an agent has the turn; of all it has to answer, the one that waits longest
     const waits = c => Math.min(...es.filter(e => e.live && !e.ended && e.bucket === "turn" && e.s.caller.id === c.id).map(e => fold(e.s).sentAt));
-    out.push({ id: `g:${ws}`, cls: `node group${es.some(e => !e.ended) ? " on" : ""}`, html: `<header><b title="${esc(es[0].s.wsName)}">${esc(es[0].s.wsName)}</b></header>${callers.map(c => [c, waits(c)]).map(([c, t]) => `<div class="agent${t < Infinity ? " acts" : ""}" data-a="${esc(c.id)}"><span class="spin"></span>${face(c)}<span class="txt"><b>${esc(c.name)}</b><small>${count(es.filter(e => e.s.caller.id === c.id).length, "session")}${t < Infinity ? `<span class="clock" data-since="${t}"></span>` : ""}</small></span><i class="dot"></i></div>`).join("")}` });
-    links.push({ id: `y:${ws}`, from: "you", to: `g:${ws}`, cls: es.some(e => !e.ended) ? "warm" : "" });
+    out.push({ id: `g:${id}`, cls: `node group${es.some(e => !e.ended) ? " on" : ""}`, html: `<header><b title="${esc(es[0].s.projectName)}">${esc(es[0].s.projectName)}</b></header>${callers.map(c => [c, waits(c)]).map(([c, t]) => `<div class="agent${t < Infinity ? " acts" : ""}" data-a="${esc(c.id)}"><span class="spin"></span>${face(c)}<span class="txt"><b>${esc(c.name)}</b><small>${count(es.filter(e => e.s.caller.id === c.id).length, "session")}${t < Infinity ? `<span class="clock" data-since="${t}"></span>` : ""}</small></span><i class="dot"></i></div>`).join("")}` });
+    links.push({ id: `y:${id}`, from: "you", to: `g:${id}`, cls: es.some(e => !e.ended) ? "warm" : "" });
     const ids = [];
     for (const e of some) {
       out.push(sessionNode(e), threadNode(e));
       ids.push(`s:${e.s.key}`);
-      links.push({ id: `s:${e.s.key}`, from: `g:${ws}`, agent: e.s.caller.id, to: `s:${e.s.key}`, cls: e.ended ? "" : `b-${e.bucket}` });
+      links.push({ id: `s:${e.s.key}`, from: `g:${id}`, agent: e.s.caller.id, to: `s:${e.s.key}`, cls: e.ended ? "" : `b-${e.bucket}` });
       if (e.s.key === sel) { out.push(issueNode(detail())); links.push({ id: "issues", from: `s:${e.s.key}`, to: "issues", cls: "pick" }); }
     }
-    if (es.length > some.length) { out.push({ id: `m:${ws}`, tag: "button", cls: "node rest", data: { more: `ws:${ws}` }, html: `${es.length - some.length} earlier` }); ids.push(`m:${ws}`); }
-    plan.push([`g:${ws}`, ids]);
+    if (es.length > some.length) { out.push({ id: `m:${id}`, tag: "button", cls: "node rest", data: { more: `ws:${id}` }, html: `${es.length - some.length} earlier` }); ids.push(`m:${id}`); }
+    plan.push([`g:${id}`, ids]);
   }
-  if (groups.length > open.length) { out.push({ id: "folders", tag: "button", cls: "node rest", data: { more: "folders" }, html: `${count(groups.length - open.length, "more folder")}` }); plan.push([null, ["folders"]]); }
+  if (groups.length > open.length) { out.push({ id: "folders", tag: "button", cls: "node rest", data: { more: "folders" }, html: `${count(groups.length - open.length, "more project")}` }); plan.push([null, ["folders"]]); }
   sync(list.length ? out : []);
   tickWords(list);
   place();
@@ -231,7 +232,7 @@ function zoom(by, x = map.clientWidth / 2, y = map.clientHeight / 2) {
 
 /** What a handoff carries flies along the line between the two. */
 function fly(s, e) {
-  const you = e.from === "you" || e.to === "you", d = paths.get(you ? `y:${s.ws}` : `s:${s.key}`);
+  const you = e.from === "you" || e.to === "you", d = paths.get(you ? `y:${s.project}` : `s:${s.key}`);
   if (!d || still.matches) return;
   const out = e.from === "you" || (!you && e.to === s.worker.id); // the lines run from you to the reviewer
   Object.entries({ ...(you ? {} : e.settle), ...e.go }).slice(0, 10) // what it settled comes back too
@@ -294,9 +295,9 @@ let list = [], expires = Infinity; // what is on the page, and when the first of
 function draw() {
   if (!live || !past) return;
   for (const key of read.keys()) if (!past.some(s => s.key === key)) read.delete(key); // gone, or at work again
-  const folders = new Map([...live, ...past].map(s => [s.ws, s.wsName]));
-  put($("#folder"), `<option value="">All folders</option>${[...folders].sort((a, b) => a[1].localeCompare(b[1])).map(([ws, name]) => `<option value="${esc(ws)}">${esc(name)}</option>`).join("")}`);
-  $("#folder").value = folders.has(folder) ? folder : "";
+  const projects = new Map([...live, ...past].map(s => [s.project, s.projectName]));
+  put($("#folder"), `<option value="">All projects</option>${[...projects].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("")}`);
+  $("#folder").value = projects.has(folder) ? folder : "";
   const all = shown(), runs = all.filter(e => e.runs);
   list = only ? runs : all;
   put($("#running"), `Running ${runs.length}`);
@@ -307,7 +308,7 @@ function draw() {
   if (has(chosen)) sel = chosen;
   else if (!has(sel) || (has(sel).ended && first)) sel = (first || list[0])?.s.key ?? null; // nobody asked for it: one that is over makes room
   $("#note").hidden = list.length > 0;
-  put($("#note"), all.length ? 'Nothing is running right now. <button type="button" data-all>Show all</button>' : live.length + past.length ? "No review in this time. Choose a longer time or another folder above." : "No reviews found in this folder. Start one, or run the dashboard with --root on the folder that holds your projects.");
+  put($("#note"), all.length ? 'Nothing is running right now. <button type="button" data-all>Show all</button>' : live.length + past.length ? "No review in this time. Choose a longer time or another project above." : "No reviews found. Start one, or run the dashboard with --root on the folder that holds your projects.");
   drawNumbers(all);
   drawMap(list);
   drawLog(list);
@@ -326,7 +327,7 @@ document.addEventListener("click", e => {
   if (s) {
     if (read.get(s.s)?.s === null) read.delete(s.s); // it could not be read: asked again
     if (s.s !== sel) { more.delete("issues"); more.delete("tests"); }
-    sel = chosen = s.s; folder = $("#folder").value; // picked with another folder away: that one is not waited for any more
+    sel = chosen = s.s; folder = $("#folder").value; // picked with another project away: that one is not waited for any more
     if (e.target.closest(".entry")) moved = false; // it may lie out of sight
   }
   if (m) more.set(m.more, (more.get(m.more) || 0) + (m.more.startsWith("log:") ? LOG : STEP));

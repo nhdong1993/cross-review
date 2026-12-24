@@ -1,6 +1,6 @@
 // Dashboard v2 (dashboard-v2/): sessions told as handoffs, the replay clock, and its read-only server.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -14,9 +14,8 @@ import { clip, firstLine, relay, sides } from "../dashboard-v2/relay.mjs";
 import { startV2, withoutLists } from "../dashboard-v2/server.mjs";
 import { shellCommands, testQueue, testRuns } from "../dashboard-v2/tests.mjs";
 import { buildTimeline, fateOf, realAt, stateAt } from "../dashboard-v2/timeline.js";
-import { activeSessions } from "../skill-packs/cross-review/scripts/lib/active.js";
+import { createListWatcher } from "../skill-packs/cross-review/scripts/lib/dashboard/server.js";
 import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
-import { loadHistory } from "../skill-packs/cross-review/scripts/lib/history.js";
 import { buildFixture, buildPlans, buildReviewerFixture, writeSession } from "./helpers/dashboard-fixture.js";
 
 const NOW = 1_797_000_000;
@@ -493,14 +492,14 @@ function ownHome(t, name) {
   };
 }
 
-test("a review running outside the root, known from the archive: found while it runs, kept after, whatever else is damaged", async t => {
+test("a repository outside the root, known from the archive: all its reviews are there, whatever else is damaged", async t => {
   const archive = ownHome(t, "home-far"), far = name => path.join(tmp, "far", name), near = path.join(tmp, "near");
   const review = (dir, n, title, state = {}, round = { status: "running", started: NOW - 50, elapsed: 0, acts: [] }) => writeSession(path.join(dir, ".cross-review", "sessions"), `review-impl-20261222-00${n}`, {
     skill: "review-impl", mode: "working-tree", created: NOW - 9000, inputs: [`## USER_REQUEST\n${title}\n`], state: { pid: LIVE, ...state }, rounds: [round],
   });
   const closed = [{ ended_at: NOW - 8000, end_outcome: "finalized" }, { status: "completed", started: NOW - 8900, elapsed: 60, review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" }];
   review(path.join(near, "app"), 1, "Near.");
-  // the running one is in a worktree, which the archive does not name: its repository is what it names
+  // a worktree the archive does not name: its repository is what it names
   const link = path.join(far("yard"), ".git", "worktrees", "yard-fix");
   fs.mkdirSync(link, { recursive: true });
   fs.writeFileSync(path.join(link, "gitdir"), `${path.join(far("yard-fix"), ".git")}\n`);
@@ -510,8 +509,8 @@ test("a review running outside the root, known from the archive: found while it 
   review(far("closed"), 1, "Closed.", ...closed);
   review(far("stranger"), 1, "Stranger."); // never in the archive
   const gone = path.join(far("yard-fix"), "gone"); // archived below a followed folder: its row comes along, as in v1
-  const broken = review(far("broken"), 1, "Broken.", { started_at: { toString: "bad" } });
-  fs.writeFileSync(path.join(broken, "rounds.json"), JSON.stringify([{ round: 1, status: "running", started_at: null }]));
+  const broken = review(far("broken"), 1, "Broken.");
+  fs.truncateSync(path.join(broken, "state.json"), 40);
 
   let late = 0; // the look for folders goes by the machine's clock, not the sessions'
   for (const o of [performance, Date]) { const clock = o.now.bind(o); t.mock.method(o, "now", () => clock() + late); }
@@ -525,28 +524,105 @@ test("a review running outside the root, known from the archive: found while it 
 
   for (const dir of [far("broken"), far("yard"), far("later"), far("closed"), gone]) archive(dir); // the broken one is read first
   fs.writeFileSync(path.join(process.env.HOME, ".cross-review", "history", "00000000-0000-4000-8000-000000000000.json"), "{");
-  assert.throws(() => activeSessions(loadHistory(), { now: NOW, isAlive }), TypeError, "one broken repository fails a look at all of them");
   late += 11000;
   const files = tree(tmp);
   const { live, past } = await board();
-  assert.deepEqual([titles(live), titles(past)], [["Near.", "Yard."], ["Yard, before."]]);
+  assert.deepEqual([titles(live), titles(past)], [["Near.", "Yard."], ["Closed.", "Later, before.", "Yard, before."]]);
   const list = read((await get(d.port, "/api/stream?view=list", { Cookie })).body, "sessions");
-  assert.deepEqual([titles(list.active), titles(list.history)], [["Near.", "Yard."], ["Closed in gone.", "Yard, before."]]);
+  assert.deepEqual([titles(list.active), titles(list.history)], [["Near.", "Yard."], ["Closed in broken.", "Closed in closed.", "Closed in gone.", "Closed in later.", "Closed.", "Later, before.", "Yard, before."]]);
   const yard = live.find(s => s.title === "Yard.");
   for (const url of ["/board/session", "/api/session"]) assert.equal((await get(d.port, `${url}?ws=${encodeURIComponent(yard.ws)}&id=${yard.id}`, { Cookie })).status, 200, url);
   assert.deepEqual(tree(tmp), files, "nothing is written");
 
+  // a folder that is followed shows a new review at once; one nobody knew yet, at the next look
   review(far("later"), 2, "Later.");
-  assert.deepEqual(titles((await board()).live), ["Near.", "Yard."], "not before the next look");
-  late += 11000;
+  review(far("new"), 1, "New.");
+  archive(far("new"));
   assert.deepEqual(titles((await board()).live), ["Later.", "Near.", "Yard."]);
-  review(far("later"), 2, "Later.", ...closed);
   late += 11000;
-  const after = await board();
-  assert.deepEqual([titles(after.live), titles(after.past)], [["Near.", "Yard."], ["Later, before.", "Later.", "Yard, before."]]);
+  assert.deepEqual(titles((await board()).live), ["Later.", "Near.", "New.", "Yard."]);
+  review(far("later"), 2, "Later.", ...closed);
+  assert.deepEqual(titles((await board()).past), ["Closed.", "Later, before.", "Later.", "Yard, before."]);
 });
 
-test("the command line finds a review outside the root, known from the archive", async t => {
+test("reviews outside the root that no archive names: the ones the shipped dashboard finds from the home folder", async t => {
+  ownHome(t, "home-wide");
+  const home = process.env.HOME, near = path.join(tmp, "wide");
+  fs.mkdirSync(near);
+  const put = (dir, n, title, state, round) => writeSession(path.join(dir, ".cross-review", "sessions"), `review-impl-20261222-00${n}`, { skill: "review-impl", mode: "working-tree", created: NOW - 900, inputs: [`## USER_REQUEST\n${title}\n`], state, rounds: [{ started: NOW - 800, elapsed: 60, ...round }] });
+  const plain = path.join(home, "audits", "shop", "run-2"), working = { status: "running", elapsed: 0, acts: [] };
+  put(plain, 1, "Running.", { pid: LIVE }, working);
+  put(plain, 2, "Waiting.", {}, { status: "completed", review: "### ISSUE-1: Gap\n- Category: correctness\n- Severity: low\n- Location: a.js:1\n- Problem: Invented.\n\n### VERDICT\n- Status: REVISE\n- Reason: One gap.\n" });
+  put(plain, 3, "Stopped.", {}, { status: "stopped" });
+  put(path.join(home, "other"), 1, "Same number.", { pid: LIVE }, working);
+  put(path.join(home, "a", "b", "c", "deep"), 1, "Too deep.", { pid: LIVE }, working);
+  put(path.join(home, "Library", "tool"), 1, "The system's.", { pid: LIVE }, working);
+  // what is no file of git's is passed over: reading a pipe would hold the page forever
+  if (process.platform !== "win32") {
+    fs.mkdirSync(path.join(home, "pipes", "a"), { recursive: true });
+    fs.mkdirSync(path.join(home, "pipes", "b", ".git", "worktrees", "w"), { recursive: true });
+    execFileSync("mkfifo", [path.join(home, "pipes", "a", ".git"), path.join(home, "pipes", "b", ".git", "worktrees", "w", "gitdir")]);
+  }
+  const files = tree(tmp);
+  const d = await startV2({ root: near, now: () => NOW, isAlive, tickMs: 50 });
+  t.after(() => d.close());
+  const list = read((await get(d.port, "/api/stream?view=list", { Cookie: `cr2_token=${d.token}` })).body, "sessions");
+  const at = (from, l) => l.active.map(s => `${path.resolve(from, s.ws)} ${s.id}`).filter(k => !k.startsWith(path.join(home, "Library"))).sort();
+  const shipped = createListWatcher({ root: home, now: () => NOW, isAlive }).snapshot();
+  assert.equal(at(home, shipped).length, 4);
+  assert.deepEqual(at(near, list), at(home, shipped));
+  assert.deepEqual(list.workspaces.map(w => w.name).sort(), ["other", "run-2"]);
+  assert.deepEqual(tree(tmp), files, "nothing is written");
+});
+
+test("an address that leads elsewhere now: its target is not taken for the folder, nor written", async t => {
+  const at = path.join(tmp, "alias"), other = path.join(at, "other"), old = path.join(at, "old"), tree1 = path.join(at, "tree"), repo = path.join(at, "repo"), link = path.join(repo, ".git", "worktrees", "tree");
+  const { d, page, home, save } = await withSettings(t, "home-alias", archive => {
+    writeSession(path.join(other, ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: NOW - 9000, inputs: ["## USER_REQUEST\nOther.\n"], state: { ended_at: NOW - 8000 }, rounds: [{ status: "completed", started: NOW - 8900, elapsed: 60, review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" }] });
+    for (const dir of [old, tree1]) fs.symlinkSync(other, dir, "junction"); // both were folders with reviews once
+    fs.mkdirSync(link, { recursive: true });
+    fs.writeFileSync(path.join(link, "gitdir"), `${path.join(tree1, ".git")}\n`);
+    for (const dir of [old, repo]) archive(dir);
+  });
+  const names = async () => read((await get(d.port, "/api/stream?view=list", page)).body, "sessions").workspaces.map(w => w.name).sort();
+  assert.deepEqual(await names(), ["home-alias-far # %é", "orchard", "shop"]);
+  assert.equal((await save("/api/settings", { scope: "global", config: { track_plans: true }, touched: ["track_plans"] }))[0], 200);
+  assert.equal(fs.existsSync(path.join(other, ".cross-review", ".gitignore")), false);
+  assert.equal(fs.existsSync(path.join(home, "..", "home-alias-work", "shop", ".cross-review", ".gitignore")), true, "the folders that are followed are");
+});
+
+test("a project is a repository with all its worktrees, wherever they lie", async t => {
+  const archive = ownHome(t, "home-projects"), home = process.env.HOME, near = path.join(home, "code"), git = (dir, ...a) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@example.com", ...a], { cwd: dir, stdio: "ignore" });
+  const make = (dir, ...a) => { fs.mkdirSync(dir, { recursive: true }); git(dir, "init", ...a); git(dir, "commit", "--allow-empty", "-m", "x"); return dir; };
+  fs.mkdirSync(path.join(home, "store"));
+  const shop = make(path.join(near, "shop")), apart = make(path.join(near, "apart"), `--separate-git-dir=${path.join(home, "store", ".git")}`), inner = make(path.join(shop, "vendor", "till"));
+  git(make(path.join(near, "solo")), "worktree", "add", path.join(near, "solo-fix")); // reviewed in its worktree only
+  git(shop, "worktree", "add", path.join(shop, ".claude", "worktrees", "fix-cart"));
+  git(shop, "worktree", "add", "-b", "b", path.join(home, ".agents-trees", "7f3a", "shop"));
+  git(apart, "worktree", "add", "-b", "c", path.join(near, "apart-fix"));
+  make(path.join(home, "old", "team", "yard"));
+  make(path.join(home, "new", "team", "yard"));
+  for (const [dir, text] of [["bad", "../shop/.git"], ["dangling", "gitdir: ../gone/.git"]]) { fs.mkdirSync(path.join(near, dir)); fs.writeFileSync(path.join(near, dir, ".git"), text); }
+  const where = {
+    "code/shop": ["shop", ""], "code/shop/packages/app": ["shop", "packages/app"], "code/shop/vendor/till": ["till", ""],
+    "code/shop/.claude/worktrees/fix-cart": ["shop", "fix-cart"], ".agents-trees/7f3a/shop": ["shop", "7f3a"], ".agents-trees/7f3a/shop/packages/app": ["shop", "7f3a/packages/app"],
+    "code/apart": ["apart", ""], "code/apart-fix": ["apart", "apart-fix"], "code/solo-fix": ["solo", "solo-fix"], "code/bad": ["bad", ""], "code/dangling": ["dangling", ""], "code/plain": ["plain", ""],
+    "audits/shop/run-2": ["shop/run-2", ""], "old/team/yard": ["old/team/yard", ""], "new/team/yard": ["new/team/yard", ""],
+  };
+  // the ones no look would find are named by the archive; half of the reviews run, half are over
+  Object.keys(where).forEach((dir, i) => {
+    writeSession(path.join(home, dir, ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: NOW - 9000, inputs: [`## USER_REQUEST\n${dir}\n`], state: i % 2 ? { ended_at: NOW - 8000 } : { pid: LIVE }, rounds: [i % 2 ? { status: "completed", started: NOW - 8900, elapsed: 60, review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" } : { status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
+    archive(path.join(home, dir));
+  });
+  const d = await startV2({ root: near, now: () => NOW, isAlive, tickMs: 50 });
+  t.after(() => d.close());
+  const { body } = await get(d.port, "/board/stream", { Cookie: `cr2_token=${d.token}` }), all = [...read(body, "live"), ...read(body, "past").past];
+  assert.deepEqual(Object.fromEntries(all.map(s => [s.title, [s.projectName, s.tree]])), where);
+  const ids = Map.groupBy(all, s => s.project);
+  assert.deepEqual([...ids.values()].map(l => l.length).sort(), [1, 1, 1, 1, 1, 1, 1, 1, 2, 5], "one identity for each project");
+});
+
+test("the command line finds the reviews outside the root, known from the archive", async t => {
   const archive = ownHome(t, "home-cli"), at = path.join(tmp, "cli"), empty = path.join(at, "empty"), now = Math.floor(Date.now() / 1000);
   fs.mkdirSync(empty, { recursive: true });
   const review = (name, state, threadId, round) => {
@@ -563,7 +639,7 @@ test("the command line finds a review outside the root, known from the archive",
   const link = new URL(line.match(/http:\S+/)[0]);
   const Cookie = (await get(link.port, link.pathname + link.search)).headers["set-cookie"][0].split(";")[0];
   const list = read((await get(link.port, "/api/stream?view=list", { Cookie })).body, "sessions");
-  assert.deepEqual([list.active.map(s => s.title), list.workspaces.map(w => w.name)], [["running"], ["running"]]);
+  assert.deepEqual([list.active.map(s => s.title), list.workspaces.map(w => w.name)], [["running"], ["forgotten", "running"]]);
   assert.deepEqual(tree(tmp), files, "nothing is written");
 });
 
@@ -635,7 +711,7 @@ test("a lost request is not asked again for someone who left, nor once the serve
 });
 
 /** v3's server with Settings on invented model lists and versions, in a home of its own; `far` is a folder outside the root it follows. */
-async function withSettings(t, name) {
+async function withSettings(t, name, before = () => {}) {
   const archive = ownHome(t, name), agents = path.join(tmp, name, ".agents"), was = process.env.CROSS_REVIEW_AGENTS_DIR;
   process.env.CROSS_REVIEW_AGENTS_DIR = agents;
   t.after(() => { if (was === undefined) delete process.env.CROSS_REVIEW_AGENTS_DIR; else process.env.CROSS_REVIEW_AGENTS_DIR = was; });
@@ -645,6 +721,7 @@ async function withSettings(t, name) {
   for (const ws of [path.join(at, "shop"), path.join(at, "orchard")]) writeSession(path.join(ws, ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: NOW - 60, inputs: ["## USER_REQUEST\nHere.\n"], state: { pid: LIVE }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
   writeSession(path.join(far, ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: NOW - 60, inputs: ["## USER_REQUEST\nFar.\n"], state: { pid: LIVE }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
   archive(far);
+  before(archive);
   const asked = { models: 0, version: 0 };
   const d = await startV2({ root: at, now: () => NOW, isAlive, tickMs: 50, desk: {
     catalogs: { codex: { listModels: async () => (asked.models++, [{ slug: "gpt-6.3-astra", efforts: ["high"], defaultEffort: "high" }]), defaultModel: () => "gpt-6.3-astra" } },

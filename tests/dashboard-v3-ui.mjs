@@ -4,6 +4,7 @@
 //   node tests/dashboard-v3-ui.mjs [--shots <dir>]        (CHROME=<path> to pick the browser)
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -58,6 +59,9 @@ try {
   await watch(p);
   const texts = sel => p.evaluate(`[...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent)`);
   const click = sel => p.evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
+  // the filter is set by its words: its values are addresses
+  const project = name => p.evaluate(`(s => { s.value = [...s.options].find(o => o.textContent === ${JSON.stringify(name)}).value; s.onchange(); })(document.querySelector('#folder'))`);
+  const chosen = () => p.evaluate("document.querySelector('#folder').selectedOptions[0].textContent");
   const shot = name => shots && p.screenshot(path.join(shots, `v3-${name}.png`), { fullPage: false });
   const clean = async what => {
     assert.equal(await p.evaluate("errs.join()"), "", `${what}: no page errors`);
@@ -146,9 +150,9 @@ try {
   // a longer time and one folder
   await p.evaluate("(s => { s.value = '168'; s.onchange(); })(document.querySelector('#span'))");
   assert.deepEqual(await texts("#strip b"), ["0", "2", "1", "7"]);
-  await p.evaluate("(s => { s.value = 'orchard'; s.onchange(); })(document.querySelector('#folder'))");
+  await project("orchard");
   assert.deepEqual([await texts("#strip b"), await texts(".group header b")], [["0", "0", "1", "1"], ["orchard"]]);
-  await p.evaluate("(s => { s.value = ''; s.onchange(); })(document.querySelector('#folder'))");
+  await project("All projects");
 
   // dragging moves the map and picks nothing; Fit brings it back
   const at = () => p.evaluate("document.querySelector('#world').style.transform"), home = await at(), on = await p.evaluate("document.querySelector('.session.on').dataset.s");
@@ -556,19 +560,19 @@ try {
   assert.deepEqual([(await cards()).includes("Stopped halfway"), await picked()], [true, ["Just approved", 1]], "what was picked is back");
   // nothing runs in this folder: it says so, and how to see the rest
   await click("#running");
-  await p.evaluate("(s => { s.value = 'folders'; s.onchange(); })(document.querySelector('#folder'))");
+  await project("folders");
   assert.deepEqual([await cards(), await p.evaluate("document.querySelector('#note').hidden"), await p.evaluate("document.querySelector('#note').textContent")], [[], false, "Nothing is running right now. Show all"]);
   await click("#note button");
   assert.deepEqual([(await cards()).length, await p.evaluate("document.querySelector('#running').getAttribute('aria-pressed')"), await p.evaluate("document.activeElement.id")], [3, "false", "running"], "the newest, picked, and two more");
-  await p.evaluate("(s => { s.value = ''; s.onchange(); })(document.querySelector('#folder'))");
+  await project("All projects");
 
   // the log shows more on request
   const older = "document.querySelector('.log .older')";
   assert.equal((await texts(".entry")).length, 100);
   await p.evaluate(`${older}.click()`);
   assert.equal(await p.evaluate(`document.querySelectorAll('.entry').length === Number(document.querySelector('#tabs small').textContent) && !${older}`), true);
-  // a folder called "folders" is not the button for more folders
-  await click('[data-more="ws:folders"]');
+  // a project called "folders" is not the button for more projects
+  await click('[data-more$="/folders"]');
   assert.deepEqual([await p.evaluate("document.querySelectorAll('.session[data-s^=\"folders/\"]').length"), await p.evaluate("Boolean(document.querySelector('[data-more=\"folders\"]'))")], [22, true]);
   await click('[data-more="folders"]');
   assert.equal((await texts(".group")).length, 12);
@@ -596,32 +600,92 @@ try {
   assert.ok((await texts(".entry")).some(t => /Waits for its agent.*has not answered since/.test(t)));
   await click('[data-tab="all"]');
   // and back to work: the folder and the pick stay
-  await p.evaluate("(s => { s.value = 'gamma'; s.onchange(); })(document.querySelector('#folder'))");
+  await project("gamma");
   const first = path.join(other, "gamma", ".cross-review", "sessions", "review-impl-20261222-001");
   fs.rmSync(first, { recursive: true }); // and written anew before the server looks again
   one("gamma", "001", { title: "Just approved", ago: 40, state: { pid }, rounds: [approved, { status: "running", started: now + 1290, elapsed: 0, acts: acts(2) }] });
   await p.waitFor(`${card("Just approved")}[0]?.classList.contains('b-work')`);
-  assert.deepEqual([await twice(), await p.evaluate("document.querySelector('#folder').value"), await p.evaluate("document.querySelector('.session.on b').textContent")], [0, "gamma", "Just approved"]);
+  assert.deepEqual([await twice(), await chosen(), await p.evaluate("document.querySelector('.session.on b').textContent")], [0, "gamma", "Just approved"]);
   // gone from the disk, gone from the map; the folder asked for applies again when it is back, unless something else was picked meanwhile
   const gone = async () => {
     fs.rmSync(first, { recursive: true });
     await p.waitFor(`${card("Just approved")}.length === 0`);
-    assert.deepEqual([await twice(), await p.evaluate("document.querySelector('#folder').value")], [0, ""]);
+    assert.deepEqual([await twice(), await chosen()], [0, "All projects"]);
   };
   const back = async () => {
     one("gamma", "001", { title: "Just approved", ago: 40, state: { pid }, rounds: [approved, { status: "running", started: now + 1290, elapsed: 0, acts: acts(2) }] });
-    await p.waitFor("document.querySelector('#folder option[value=gamma]')");
+    await p.waitFor(`document.querySelector('#folder option[value$="/gamma"]')`);
     await nap(300);
-    return p.evaluate("[document.querySelector('#folder').value, document.querySelector('.session.on b').textContent]");
+    return [await chosen(), await p.evaluate("document.querySelector('.session.on b').textContent")];
   };
   await gone();
   await p.evaluate("(s => { s.value = '168'; s.onchange(); })(document.querySelector('#span'))");
   assert.deepEqual(await back(), ["gamma", "Just approved"]);
   await gone();
   await p.evaluate("[...document.querySelectorAll('.entry')].find(e => /Waits for its agent/.test(e.textContent)).click()");
-  assert.deepEqual(await back(), ["", "Waits for its agent"]);
+  assert.deepEqual(await back(), ["All projects", "Waits for its agent"]);
   await gone();
   await p.evaluate("(s => { s.value = '24'; s.onchange(); })(document.querySelector('#span'))");
+
+  // ---------- one box for each project ----------
+  {
+    const HOME2 = path.join(tmp, "home-two"), shop = path.join(HOME2, "code", "shop"), none = path.join(tmp, "nothing-here");
+    for (const dir of [shop, none]) fs.mkdirSync(dir, { recursive: true });
+    const git = (...a) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@example.com", ...a], { cwd: shop, stdio: "ignore" });
+    git("init");
+    git("commit", "--allow-empty", "-m", "x");
+    const BRANCH = "fix-the-cart-total-that-ignores-the-discount-of-a-returning-customer";
+    git("worktree", "add", path.join(".claude", "worktrees", BRANCH));
+    git("worktree", "add", "-b", "b", path.join(HOME2, ".agents-trees", "7f3a", "shop"));
+    const at = (dir, id, more) => put(".", `review-impl-20261222-${id}`, { at: path.join(HOME2, dir), ...more }), busy = ago => ({ ago, state: { pid }, rounds: [{ status: "running", started: now - ago + 5, elapsed: 0, acts: acts(2) }] });
+    const TREE = `code/shop/.claude/worktrees/${BRANCH}`;
+    at(TREE, "001", { title: "Cart in a worktree", ...busy(50) });
+    at("code/shop", "001", { title: "Cart in the repository", ...busy(60) });
+    at("audits/shop/run-2", "001", { title: "An audit", caller: CX, ...busy(70) });
+    for (let i = 2; i < 6; i++) at(i % 2 ? "code/shop" : ".agents-trees/7f3a/shop", `00${i}`, { title: `Earlier ${i}`, ago: 5000 + i, rounds: [approvedOnce], meta: "APPROVE", state: { ended_at: now - 4000 - i } });
+    process.env.HOME = process.env.USERPROFILE = HOME2;
+    const d3 = await startV2({ root: none, tickMs: 200, queue: () => null });
+    try {
+      for (const [w, h] of [[1186, 662], [820, 1000], [390, 844], [1440, 860]]) { // the last one ends a review
+        const page = await chrome.newPage(w, h), q = p;
+        p = page;
+        await watch(p);
+        await p.goto(d3.url);
+        await p.waitFor("location.pathname === '/'");
+        await p.goto(`http://127.0.0.1:${d3.port}/v3/`);
+        await p.waitFor("document.querySelectorAll('.session').length");
+        assert.deepEqual(await texts(".group header b"), ["shop", "shop/run-2"], `${w}: the repository with its worktrees, and the plain folder`);
+        assert.deepEqual([await texts("#folder option"), await texts(".group .agent small")], [["All projects", "shop", "shop/run-2"], ["6 sessions", "1 session"]]);
+        const tree = "Object.fromEntries([...document.querySelectorAll('.session')].map(e => [e.querySelector('b').textContent, e.querySelector('.tree')?.textContent ?? null]))";
+        assert.deepEqual(await p.evaluate(tree), { "Cart in a worktree": `in ${BRANCH}`, "Cart in the repository": null, "Earlier 2": "in 7f3a", "Earlier 3": null, "An audit": null });
+        assert.ok(await p.evaluate("[...document.querySelectorAll('.session')].every(e => { const b = e.getBoundingClientRect(); return [...e.querySelectorAll('.line, b')].every(x => x.getBoundingClientRect().right <= b.right + 1); })"), `${w}: a long name stays in its card`);
+        for (const look of ["dark", "light"]) { await clean(`projects ${w} ${look}`); await shot(`projects-${look}-${w}`); await click("#theme"); }
+        if (w === 1440) {
+          assert.equal(await p.evaluate("document.querySelectorAll('#edges .warm').length"), 2, "one line from you to each project");
+          await click('[data-more^="ws:"]');
+          assert.equal((await texts(".session")).length, 7);
+          await project("shop");
+          assert.deepEqual([(await texts(".session")).length, await texts(".group header b")], [6, ["shop"]]);
+          // two sessions of one number: the one picked is picked, and its own thread opens
+          await p.evaluate("[...document.querySelectorAll('.session')].find(e => /Cart in the repository/.test(e.textContent)).click()");
+          assert.deepEqual(await texts(".session.on b"), ["Cart in the repository"]);
+          await click(".issues [data-open]");
+          await p.waitFor("/Cart in the repository/.test(document.querySelector('#popup iframe')?.contentDocument?.body?.innerText)", 15000);
+          await p.evaluate("document.querySelector('#popup').close()");
+          await p.waitFor("document.querySelector('#pill').textContent === 'Live'"); // it listens again
+          await nap(400);
+          // the answer flies to you along the project's line
+          at("code/shop", "001", { title: "Cart in the repository", ago: 60, meta: "APPROVE", state: { ended_at: now }, rounds: [{ status: "completed", started: now - 55, elapsed: 50, review: verdict("APPROVE", "Fine.") }] });
+          await p.waitFor("document.querySelector('.fly')");
+        }
+        await p.call("Page.close");
+        p = q;
+      }
+    } finally {
+      process.env.HOME = process.env.USERPROFILE = HOME;
+      await d3.close();
+    }
+  }
 
   // the server came back with another link: this page will not reconnect, and says what to do
   await clean("other");
@@ -629,7 +693,7 @@ try {
   await d2.close();
   await p.waitFor("document.querySelector('#pill').textContent === 'Reconnecting'");
   // a day later, with nothing heard from the server, the old ones leave by themselves
-  await p.evaluate("(s => { s.value = 'folders'; s.onchange(); })(document.querySelector('#folder'))");
+  await project("folders");
   await p.evaluate("(() => { const real = Date.now; Date.now = () => real() + 86400000; })()");
   await p.waitFor("document.querySelectorAll('.session').length === 0 && !document.querySelector('#note').hidden");
   d2 = await startV2({ root: other, port, queue: () => null });

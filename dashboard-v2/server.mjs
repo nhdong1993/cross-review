@@ -6,8 +6,9 @@
 //
 //   node dashboard-v2/server.mjs [--root <dir>] [--port <n>] [--no-open]
 //
-// It shows the folders under the root, and any other with a review open now whose repository is in the
-// archive of closed reviews (~/.cross-review/history): try it on invented data under a temporary HOME.
+// It shows the reviews in the folders under the root and under the home folder (three levels, as the shipped
+// dashboard looks), in the repositories the archive of closed reviews names (~/.cross-review/history), and in
+// all their git worktrees: try it on invented data under a temporary HOME.
 //
 // Bound to 127.0.0.1 and guarded like the shipped one: a token per run (link → cookie), a Host check, and
 // an Origin check on what saves.
@@ -15,16 +16,16 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { activeSessions } from "../skill-packs/cross-review/scripts/lib/active.js";
 import { createListWatcher, openBrowser, startDashboard } from "../skill-packs/cross-review/scripts/lib/dashboard/server.js";
 import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
 import { isWorkspace, SCAN_DEPTH, sessionsDir } from "../skill-packs/cross-review/scripts/lib/dashboard/scan.js";
-import { loadHistory, repositoryOf } from "../skill-packs/cross-review/scripts/lib/history.js";
+import { isWithin, loadHistory, repositoryOf } from "../skill-packs/cross-review/scripts/lib/history.js";
 import { relay, sides } from "./relay.mjs";
 import { testQueue } from "./tests.mjs";
 
@@ -51,41 +52,84 @@ const STATIC = new Map([["/", "index.html"], ...["app.js", "timeline.js", "app.c
   ...fs.readdirSync(path.join(HERE, "avatars")).filter(f => TYPES[path.extname(f)]).map(f => [`/avatars/${f}`, `avatars/${f}`])]);
 const HEADERS = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'", "Referrer-Policy": "no-referrer" };
 
-/** The git folder a checkout shares with its worktrees; null when dir is not a checkout. */
-function commonGitDir(dir) {
-  const git = path.join(dir, ".git");
-  const line = f => fs.readFileSync(f, "utf8").trim();
-  try {
-    if (fs.statSync(git).isDirectory()) return git;
-    const own = path.resolve(dir, line(git).replace(/^gitdir: /, "")); // a worktree, or --separate-git-dir
-    const common = path.join(own, "commondir");
-    return fs.existsSync(common) ? path.resolve(own, line(common)) : own;
-  } catch {
-    return null;
+/** A file of git's. Only a plain one is read: a pipe in its place would hold the page forever. */
+function line(file) {
+  if (!fs.statSync(file).isFile()) throw new Error(`${file} is not a file`);
+  return fs.readFileSync(file, "utf8").trim();
+}
+
+/** The nearest checkout from dir up: its folder, the git folder it shares with its worktrees (null: its .git names none), and whether it is one of those. */
+function checkoutOf(dir) {
+  for (let top = dir; ; top = path.dirname(top)) {
+    const git = path.join(top, ".git");
+    if (!fs.existsSync(git)) {
+      if (top === path.dirname(top)) return null;
+      continue;
+    }
+    try {
+      if (fs.statSync(git).isDirectory()) return { top, git, linked: false };
+      const own = path.resolve(top, line(git).match(/^gitdir: (.+)/)[1]); // a worktree, a submodule, or --separate-git-dir
+      const linked = fs.existsSync(path.join(own, "commondir"));
+      return { top, git: linked ? path.resolve(own, line(path.join(own, "commondir"))) : own, linked };
+    } catch {
+      return { top, git: null, linked: false };
+    }
   }
 }
 
 /**
- * Every checkout of the git repositories the scan covers. Agents work in worktrees, and those lie where
- * the scan does not look: a hidden folder, or outside the root. Read from .git; git is not run.
+ * Every folder with reviews the page can know of: under the root and the home folder as deep as the shipped scan
+ * goes, those the archive of closed reviews names, and all checkouts of their repositories. Agents work in
+ * worktrees, and those lie where no scan looks: a hidden folder, or anywhere else. Read from .git; git is not run.
  */
-function checkouts(root) {
+function reviewed(root) {
   const ls = d => { try { return fs.readdirSync(d, { withFileTypes: true }); } catch { return []; } };
-  const gits = new Set();
+  const real = d => { try { return fs.realpathSync(d); } catch { return null; } };
+  const home = real(os.homedir()), dirs = new Set(), gits = new Set();
   const walk = (dir, depth) => {
-    const git = commonGitDir(dir);
-    if (git) gits.add(git);
-    if (depth < SCAN_DEPTH) for (const e of ls(dir)) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules") walk(path.join(dir, e.name), depth + 1);
+    dirs.add(dir);
+    if (fs.existsSync(path.join(dir, ".git"))) gits.add(checkoutOf(dir).git);
+    // ~/Library is the system's, and macOS asks the person before it lets a program look into other apps' folders
+    if (depth < SCAN_DEPTH) for (const e of ls(dir)) if (e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules" && !(dir === home && e.name === "Library")) walk(path.join(dir, e.name), depth + 1);
   };
-  walk(root, 0);
-  return [...gits].flatMap(git => [...(path.basename(git) === ".git" ? [path.dirname(git)] : []), ...ls(path.join(git, "worktrees")).flatMap(e => {
-    const own = path.join(git, "worktrees", e.name);
-    try {
-      return [path.dirname(path.resolve(own, fs.readFileSync(path.join(own, "gitdir"), "utf8").trim()))];
-    } catch {
-      return [];
-    }
-  })]);
+  for (const from of new Set([root, home])) if (from) walk(from, 0);
+  // an address written down once may lead to another folder now, which is not the one that was meant
+  const named = dir => real(dir) === dir && dirs.add(dir);
+  let records = [];
+  try { records = loadHistory(); } catch {} // no archive
+  for (const dir of new Set(records.flatMap(r => [r.workspace, repositoryOf(r.workspace)]))) if (named(dir)) gits.add(checkoutOf(dir)?.git);
+  for (const git of gits) if (git) {
+    if (path.basename(git) === ".git") named(path.dirname(git));
+    for (const e of ls(path.join(git, "worktrees"))) try {
+      const own = path.join(git, "worktrees", e.name);
+      named(path.dirname(path.resolve(own, line(path.join(own, "gitdir")))));
+    } catch {}
+  }
+  return [...dirs].filter(isWorkspace);
+}
+
+/**
+ * Whose work a folder's reviews are: a repository with all its worktrees is one project, known by the git folder
+ * they share. folders: key → path. Returns key → { project, projectName, tree }; tree: where in it, "" for its root.
+ */
+function projectsOf(folders, root) {
+  const found = [...folders].map(([ws, dir]) => {
+    const { top = dir, git, linked, loose = false } = checkoutOf(dir) || { loose: true };
+    return { ws, dir, top, linked, loose, id: git || top };
+  });
+  const homes = new Map(); // project → the folder it is named after
+  for (const [id, of] of Map.groupBy(found, f => f.id)) homes.set(id, of.find(f => !f.linked)?.top || (path.basename(id) === ".git" ? path.dirname(id) : of[0].top));
+  const tail = (dir, n) => dir.split(path.sep).filter(Boolean).slice(-n).join("/");
+  const names = new Map([...homes].map(([id, home]) => {
+    let n = found.some(f => f.id === id && f.loose) && !isWithin(root, home) ? 2 : 1; // "run-2" alone says little
+    while (n < home.split(path.sep).length && [...homes.values()].some(h => h !== home && tail(h, n) === tail(home, n))) n++;
+    return [id, tail(home, n)];
+  }));
+  return new Map(found.map(({ ws, dir, top, id }) => {
+    const home = homes.get(id), name = path.basename(top);
+    const tree = top === home ? "" : name === path.basename(home) ? path.basename(path.dirname(top)) : name; // Codex: <id>/<repository>
+    return [ws, { project: id, projectName: names.get(id), tree: [tree, ...path.relative(top, dir).split(path.sep)].filter(Boolean).join("/") }];
+  }));
 }
 
 /**
@@ -145,24 +189,13 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
     try { return !fs.lstatSync(dir).isSymbolicLink() && fs.statSync(path.join(dir, "state.json")).isFile(); } catch (e) { return !["ENOENT", "ENOTDIR"].includes(e.code); }
   }
 
-  /** Follow the folders with a review open now in the repositories the archive of closed reviews names, wherever they are. */
-  function followOpen() {
-    let records;
-    try { records = loadHistory(); } catch { return; } // no archive
-    // one repository at a time: a damaged one hides only itself, and the next look tries again
-    for (const own of Map.groupBy(records, r => repositoryOf(r.workspace)).values()) try {
-      for (const s of activeSessions(own, { now: watcher.now(), isAlive: watcher.isAlive }).active) watcher.addWorkspace(s.workspace);
-    } catch {}
-  }
-
   /** What the page shows: sessions on the table (in progress, or just ended), and the rest by name. */
   let treesAt = -Infinity;
   let names = new Map(); // folder key → the name the list last gave it, which tells it from gone ones too
   const nameOf = ws => names.get(ws) || watcher.wsName(ws);
   function board() {
     if (performance.now() - treesAt > RESCAN_MS) {
-      for (const dir of checkouts(watcher.root)) try { watcher.addWorkspace(dir); } catch {} // gone, or without reviews
-      followOpen();
+      for (const dir of reviewed(watcher.root)) try { watcher.addWorkspace(dir); } catch {} // gone meanwhile
       treesAt = performance.now();
     }
     const list = watcher.snapshot({ maxScanAgeMs: RESCAN_MS });
@@ -171,14 +204,14 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
     // an approval counts from its own time: the caller records the end (endedAt) only later, or never
     const recent = s => s.group === "active" || t - (s.endedAt || s.since || 0) <= JUST_ENDED_S;
     const open = [...list.active, ...list.history].filter(s => !s.archived); // an archived summary has no story left
-    const folders = watcher.workspaceMap();
+    const folders = watcher.workspaceMap(), places = projectsOf(folders, watcher.root);
     // ids come from the list just read, so their folders need no second look-up
-    const live = open.filter(recent).map(s => session(path.join(sessionsDir(folders.get(s.ws)), s.id), s.ws, s.id, s.wsName, true)).filter(Boolean);
+    const live = open.filter(recent).map(s => session(path.join(sessionsDir(folders.get(s.ws)), s.id), s.ws, s.id, s.wsName, true)).filter(Boolean).map(s => ({ ...s, ...places.get(s.ws) }));
     const past = open.filter(s => !recent(s)).flatMap(s => {
       try {
         return [{
           key: `${s.ws}/${s.id}`, ws: s.ws, id: s.id, title: s.title, wsName: s.wsName, skill: s.skill, label: s.label,
-          good: s.state === "approve" || s.state === "consensus", at: s.endedAt || s.since || s.createdAt, rounds: s.rounds, issues: s.issueCount, outcome: s.issues, ...sides(s),
+          good: s.state === "approve" || s.state === "consensus", at: s.endedAt || s.since || s.createdAt, rounds: s.rounds, issues: s.issueCount, outcome: s.issues, ...places.get(s.ws), ...sides(s),
         }];
       } catch {
         return []; // one damaged session does not hide the others

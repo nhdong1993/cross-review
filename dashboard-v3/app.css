@@ -98,7 +98,7 @@ aside h1 { display: flex; align-items: center; justify-content: space-between; m
 
 /* no room for three columns of work and a log beside them: the log goes under the map */
 @media (max-width: 1060px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 32%; } aside { border-left: 0; border-top: 1px solid var(--rule); } }
-/* a phone: the same boxes one under another, each folder with its sessions, the page scrolls */
+/* a phone: the same boxes one under another, each project with its sessions, the page scrolls */
 @media (max-width: 760px) {
   body { height: auto; } .top { flex-wrap: wrap; height: auto; padding: 8px 12px; } .top nav { flex: 1 0 100%; height: 30px; } .where { display: none; } .top select { flex: 1; min-width: 96px; max-width: none; } .top { gap: 6px; } .top :is(select, button) { padding: 0 7px; font-size: 12px; }
   main { display: block; } .strip { grid-template-columns: 1fr 1fr; gap: 1px; margin: 4px 12px 0; border-radius: 8px; overflow: hidden; background: none; } .strip span { background: var(--c); line-height: 24px; } .strip .b-work { background: var(--navy); } [data-theme=light] .strip span { color: #fff; }
