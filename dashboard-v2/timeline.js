@@ -7,12 +7,11 @@ const STAGGER = 0.24;
 const stagger = n => Math.min(STAGGER, 1.6 / Math.max(1, n));
 
 /**
- * sessions: [{key, events}] → every event in order with its moment `v`, and the clock's end. `batchOf`
- * (event key → number) puts what a live page learned later after what it has already shown.
+ * sessions: [{key, events}] → every event in order with its moment `v`, and the clock's end.
  */
-export function buildTimeline(sessions, batchOf = () => 0) {
+export function buildTimeline(sessions) {
   const evs = sessions.flatMap(s => s.events.map((e, i) => ({ ...e, s: s.key, key: `${s.key}#${i}` })));
-  evs.sort((a, b) => batchOf(a.key) - batchOf(b.key) || a.t - b.t); // stable: a session's own events stay in order
+  evs.sort((a, b) => a.t - b.t); // stable: a session's own events stay in order
   const landed = new Map(); // session → when its last slip lands: the next one leaves after that
   let v = 0.4;
   let end = 0;

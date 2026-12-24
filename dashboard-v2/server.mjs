@@ -16,8 +16,10 @@ import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { createListWatcher, openBrowser, startDashboard } from "../skill-packs/cross-review/scripts/lib/dashboard/server.js";
+import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
 import { SCAN_DEPTH, sessionsDir } from "../skill-packs/cross-review/scripts/lib/dashboard/scan.js";
 import { relay, sides } from "./relay.mjs";
+import { testQueue } from "./tests.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V1 = "../skill-packs/cross-review/scripts/lib/dashboard/ui"; // the shipped page, shown in a frame
@@ -101,8 +103,8 @@ export async function* withoutLists(stream) {
   }
 }
 
-/** now, isAlive, tickMs and idleS are for tests. */
-export async function startV2({ root = process.cwd(), port = 0, now, isAlive, tickMs = 2000, idleS = 60 } = {}) {
+/** now, isAlive, tickMs, idleS and queue are for tests. */
+export async function startV2({ root = process.cwd(), port = 0, now, isAlive, tickMs = 2000, idleS = 60, queue = testQueue } = {}) {
   const watcher = createListWatcher({ root, now, isAlive });
   const token = crypto.randomBytes(32).toString("hex");
   const tokenOk = x => typeof x === "string" && Buffer.byteLength(x) === token.length && crypto.timingSafeEqual(Buffer.from(x), Buffer.from(token));
@@ -113,13 +115,22 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
 
   /** One session's handoffs, or null when it cannot be read. */
   function session(dir, ws, id, wsName, listing = false) {
-    const parsed = dir && watcher.parsedFor(dir, listing);
+    // the watcher keeps a failed read until the file changes: one session asked for by itself is read again
+    const parsed = dir && (watcher.parsedFor(dir, listing) || (!listing && readSession(dir)));
     if (!parsed) return null;
     try {
       return { key: `${ws}/${id}`, ws, ...relay(parsed, { now: watcher.now(), isAlive: watcher.isAlive, wsName }) };
     } catch {
       return null; // a session file this version cannot tell as a story
     }
+  }
+
+  /** Whether a session's files are there, or that cannot be told (no permission, a read error): then it is not gone. */
+  function there(ws, id) {
+    const abs = watcher.workspacePath(ws);
+    if (!abs || !/^[\w-]+$/.test(id ?? "")) return false;
+    const dir = path.join(sessionsDir(abs), id);
+    try { return !fs.lstatSync(dir).isSymbolicLink() && fs.statSync(path.join(dir, "state.json")).isFile(); } catch (e) { return !["ENOENT", "ENOTDIR"].includes(e.code); }
   }
 
   /** What the page shows: sessions on the table (in progress, or just ended), and the rest by name. */
@@ -153,6 +164,10 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
     return { live, past, list };
   }
 
+  function tests() {
+    try { return queue(); } catch { return { error: true, runs: [], ended: null }; } // the sessions are still there to see
+  }
+
   // one build per tick for every open page, and none while nobody looks
   const pages = new Map(); // how to write to it → the events it asked for
   let timer = null;
@@ -161,7 +176,7 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
     let next;
     try {
       const { live, past, list } = board();
-      next = { reading: "true", past: JSON.stringify({ past, root: list.rootDisplay }), live: JSON.stringify(live) };
+      next = { reading: "true", past: JSON.stringify({ past, root: list.rootDisplay }), live: JSON.stringify(live), tests: JSON.stringify(tests()) };
       if ([opening, ...pages.values()].some(names => names.includes("sessions"))) next.sessions = JSON.stringify(sessionsOnly(list));
     } catch {
       next = { ...last, reading: "false" }; // the pages say so and keep what they have; the next tick reads again
@@ -246,14 +261,16 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
         const whole = url.pathname === "/v1/whole"; // its list too, not one session under v2's own title
         return send(200, whole || url.pathname === "/v1/" ? String(body).replace("<html", whole ? '<html class="whole"' : "<html").replace("</head>", '<link rel="stylesheet" href="embed.css">\n</head>') : body, TYPES[path.extname(file)]);
       }
-      if (url.pathname === "/board/stream") return stream(res, ["reading", "past", "live"]);
+      if (url.pathname === "/board/stream") return stream(res, ["reading", "tests", "past", "live"]);
       if (url.pathname === "/api/stream" && url.searchParams.get("view") === "list") return stream(res, ["sessions"]);
       if (V1_API.includes(url.pathname) && (url.pathname !== "/api/stream" || url.searchParams.get("view") === "session")) return void v1(res, url).catch(() => (res.headersSent ? res.destroy() : send(500, "Internal error.\n")));
       if (url.pathname === "/board/session") {
         const ws = url.searchParams.get("ws");
         const id = url.searchParams.get("id");
-        const s = session(watcher.resolve(ws, id), ws, id, nameOf(ws));
-        return s ? send(200, JSON.stringify(s), "application/json") : send(404, "No such session.\n");
+        const dir = watcher.resolve(ws, id), s = session(dir, ws, id, nameOf(ws));
+        if (s) return send(200, JSON.stringify(s), "application/json");
+        // there, but not readable just now: worth asking again
+        return there(ws, id) ? send(503, "This session cannot be read.\n") : send(404, "No such session.\n");
       }
       return send(404, "Not found.\n");
     } catch {

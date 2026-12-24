@@ -8,6 +8,7 @@ import { after, before, test } from "node:test";
 
 import { clip, firstLine, relay, sides } from "../dashboard-v2/relay.mjs";
 import { startV2, withoutLists } from "../dashboard-v2/server.mjs";
+import { shellCommands, testQueue, testRuns } from "../dashboard-v2/tests.mjs";
 import { buildTimeline, fateOf, realAt, stateAt } from "../dashboard-v2/timeline.js";
 import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
 import { buildFixture, buildPlans, buildReviewerFixture, writeSession } from "./helpers/dashboard-fixture.js";
@@ -173,11 +174,82 @@ test("text is shown as it was written: a cut is marked, nothing else changes", (
   assert.equal(r.events[0].say, r.title);
 });
 
-test("what a live page learns later plays after what it has shown, in its own order", () => {
-  const s = (key, ...t) => ({ key, events: t.map(x => ({ t: x, from: "a", to: "b", go: {}, text: "" })) });
-  const late = new Set(["a#1", "b#1"]);
-  const { evs } = buildTimeline([s("a", 10, 40), s("b", 20, 30), s("c", 50)], k => (late.has(k) ? 1 : 0));
-  assert.deepEqual(evs.map(e => e.key), ["a#0", "b#0", "c#0", "b#1", "a#1"]);
+test("a command counts as a test run when it runs one, however it is wrapped, and not when it only names one", () => {
+  const runs = { // written as reviewers write them
+    "/bin/zsh -lc 'cd web && ~/.agents/bin/test-slot npx vitest run src/a.test.ts'": ["npx vitest run src/a.test.ts"],
+    "~/.agents/bin/test-slot env GOFLAGS=-mod=mod go test -count=1 -run 'TestA|TestB' ./internal/x 2>&1 | tail -5": ["go test -count=1 -run 'TestA|TestB' ./internal/x"],
+    'slot="$HOME/.agents/bin/test-slot"; "$slot" go -C backend test ./...': ["go -C backend test ./..."],
+    'env -u DATABASE_URL CI=1 "$py" -B -m pytest -q tests/unit': ["$py -B -m pytest -q tests/unit"],
+    "node --test --test-name-pattern 'a b' tests/x.test.js": ["node --test --test-name-pattern 'a b' tests/x.test.js"],
+    "npm --prefix web test": ["npm --prefix web test"], "npm run test:unit": ["npm run test:unit"], "pnpm exec playwright test a.spec.ts": ["pnpm exec playwright test a.spec.ts"], "pnpm --dir web vitest run": ["pnpm --dir web vitest run"],
+    "node node_modules/vitest/vitest.mjs run": ["node node_modules/vitest/vitest.mjs run"], "node tests/dashboard-ui.mjs": ["node tests/dashboard-ui.mjs"],
+    "scripts/test-backend.sh --only TestA > out.log": ["scripts/test-backend.sh --only TestA"], "cargo test --locked": ["cargo test --locked"], "swift test -j 2": ["swift test -j 2"],
+    "if go test ./a; then echo ok; fi": ["go test ./a"], 'out="$(go test ./a 2>&1)"; echo "$out"': ["go test ./a"],
+    // quoted scripts, a here-document that ends at once, what is forwarded to the tests
+    '~/.agents/bin/test-slot node "$PWD/tests/x-ui.mjs" live': ["node $PWD/tests/x-ui.mjs live"],
+    "cat <<E\nE\ngo test ./...\ncat <<E\nnpm test\nE": ["go test ./..."],
+    "go test ./... -args -c": ["go test ./... -args -c"], "npm test -- --help": ["npm test -- --help"],
+    // substitutions, sums that look like a here-document, and whose option is whose
+    'out="`npm test --silent`"': ["npm test --silent"], "n=$((1 << 2))\nnpm test --silent": ["npm test --silent"], "x=$( (cd a; ls); go test ./a )": ["go test ./a"], "(( n << 2 )); npm test": ["npm test"],
+    "bash tests/test-ui.sh -c config": ["bash tests/test-ui.sh -c config"], "bash -o pipefail -c 'npm test | tail'": ["npm test"],
+    "vitest -t list run": ["vitest -t list run"], "go test -test.run --help": ["go test -test.run --help"], "pnpm -w test": ["pnpm -w test"], "npm -w web test": ["npm -w web test"], "node --run test": ["node --run test"],
+    // each of several, never only the first
+    "node test-a.js && node test-b.js; node lint.js && node --test \"tests/*.test.js\"": ["node test-a.js", "node test-b.js", "node --test tests/*.test.js"],
+  };
+  for (const [command, what] of Object.entries(runs)) assert.deepEqual(testRuns(command), what, command);
+  for (const command of ["rg -n 'npm test' README.md", "cat tests/x.test.js", "sed -n 1,80p scripts/test-backend.sh", "test -f tests/a.js && echo yes", "git diff -- tests/", "a=web/tests/run.mjs", "go help test",
+    "~/.agents/bin/test-slot go build ./...", "npx tsc --noEmit", "echo 'go test ./...'", "cat <<'EOF' > plan.md\ngo test ./...\nEOF", "cat <<-EOF\n\tgo test ./...\n\tEOF", "node server.mjs --root tests/data", "npm install", "docker exec test-db psql",
+    "echo hi # later; npm test", 'bash lint.sh -c "npm test"', "args=(go test ./a)", "node --run build", "node tests/helpers/seed.js", "node -e 'x' tests/a.js", "node --check tests/a.test.js", "",
+    // what lists, compiles or explains tests
+    "go test -list . ./...", "go test -c ./a", "go test -h", "cargo test --help", "cargo test --no-run", "cargo test -- --list", "vitest list", "vitest -r ./pkg list", "go test -test.list=TestCart ./...", "npx jest --listTests", "python3 -m pytest --collect-only", "pytest --co -q", "npx playwright test --list", "swift test list", "npm test --help"]) assert.deepEqual(testRuns(command), [], command);
+  assert.deepEqual(testRuns(undefined), []);
+  // whatever is thrown at it, it ends
+  const bits = ["'", '"', "\\", "$(", ")", "`", "<<E", "\n", "E", "#", ">", "&", ";", " ", "go test", "<(", "{", "2>&1"];
+  let seed = 7;
+  for (let n = 0; n < 3000; n++) assert.ok(Array.isArray(shellCommands(Array.from({ length: 12 }, () => bits[(seed = (seed * 48271) % 2147483647) % bits.length]).join(""))));
+});
+
+test("a review's tests: from when until when each ran, and how its command ended", () => {
+  const sess = path.join(tmp, "ran", ".cross-review", "sessions"), run = (command, exit) => ({ kind: "command", command, exit });
+  const acts = [run("cat a.js", 0), run("go test ./a | tail -3", 1), run("npm test && node test-x.js", 0), run("npx vitest run", 0)];
+  const at = (id, state, round) => { writeSession(sess, id, { skill: "review-impl", created: NOW - 600, inputs: ["## USER_REQUEST\nCart.\n"], state, rounds: [{ started: NOW - 500, elapsed: 0, acts, ...round }] }); return tell(path.join(sess, id)); };
+  // the fixture stamps line n at the round's start + 2n: two lines before the first command, two for each
+  const s = n => NOW - 500 + 2 * n, r = at("review-impl-20261222-001", { pid: LIVE }, { status: "running", openLast: true });
+  assert.deepEqual(r.tests, [
+    { t: s(5), runs: ["go test ./a"], end: "failed", done: s(6) }, { t: s(7), runs: ["npm test", "node test-x.js"], end: "ended", done: s(8) }, { t: s(9), runs: ["npx vitest run"], end: "", done: null }]);
+  // the paper on the table does not say how a test ended before it did, nor "passed" for what a pipe hides
+  assert.deepEqual(r.acts.filter(a => a[2] === "test").map(a => a[1]), ["Ran tests: go test ./a", "Ran tests: npm test; node test-x.js", "Ran tests: npx vitest run"]);
+  // a reviewer that died, unpolled, runs nothing any more
+  const dead = at("review-impl-20261222-002", { pid: 1 }, { status: "running", openLast: true });
+  assert.match(dead.label, /^stopped/);
+  assert.deepEqual([dead.tests.at(-1).end, dead.tests.at(-1).done >= s(9)], ["stopped", true]);
+  // an end nobody stamped is the round's, never before the start
+  const unstamped = path.join(sess, "review-impl-20261222-003", "outputs", "times-round-001.jsonl");
+  at("review-impl-20261222-003", {}, { status: "completed", elapsed: 90, review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" });
+  fs.writeFileSync(unstamped, [[5, NOW - 440]].map(x => JSON.stringify(x)).join("\n"));
+  assert.deepEqual(tell(path.dirname(path.dirname(unstamped))).tests.slice(0, 1), [{ t: NOW - 440, runs: ["go test ./a"], end: "failed", done: NOW - 410 }]);
+  fs.rmSync(unstamped);
+  assert.ok(tell(path.dirname(path.dirname(unstamped))).tests.every(x => x.t === NOW - 500 && x.done === NOW - 410));
+  // what only lists tests is a command like any other
+  writeSession(sess, "review-impl-20261222-004", { skill: "review-impl", created: NOW - 600, inputs: ["## USER_REQUEST\nCart.\n"], state: {}, rounds: [{ status: "completed", started: NOW - 500, elapsed: 90, acts: [run("go test -list . ./...", 0)], review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" }] });
+  const lists = tell(path.join(sess, "review-impl-20261222-004"));
+  assert.deepEqual([lists.tests, lists.acts.find(a => /-list/.test(a[1])).slice(1, 3)], [[], ["Ran go test -list . ./...", "run"]]);
+  // a log line stamped after the round's end does not keep its test running
+  const late = at("review-impl-20261222-003", {}, { status: "completed", elapsed: 13, review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" });
+  assert.ok(late.tests.every(x => x.done <= NOW - 487), JSON.stringify(late.tests));
+});
+
+test("the machine's test queue: what runs and waits, today's count, and no queue at all", () => {
+  const today = Date.now() / 1000, midnight = new Date().setHours(0, 0, 0, 0) / 1000;
+  const h = (endedAt, exit) => ({ endedAt, repo: "shop", worktree: "", label: "vitest", durS: 4, exit });
+  const q = testQueue(() => ({ available: true, history: [h(today, 0), h(today, 1), h(today, null), h(midnight - 1, 1)], runs: [
+    { state: "running", label: "go test", repo: "shop", worktree: "shop-fix", queuedAt: 10, runningAt: 20 }, { state: "waiting", label: "custom", repo: "shop", worktree: "", queuedAt: 30, runningAt: null }, { state: "running", exited: true, label: "x", queuedAt: 1, runningAt: 2 }] }));
+  assert.deepEqual(q.runs, [{ label: "go test", where: "shop-fix", running: true, since: 20 }, { label: "custom", where: "shop", running: false, since: 30 }]);
+  assert.deepEqual([q.today, q.more, q.failed, q.ended.map(x => x.failed)], [3, false, 1, [false, true, false, true]], "an exit nobody recorded is no failure");
+  assert.equal(testQueue(() => ({ available: true, runs: [], history: [h(today, 0)] })).more, true, "a history all of today may have lost older rows");
+  assert.equal(testQueue(() => ({ available: false })), null);
+  assert.deepEqual(testQueue(() => ({ available: true, runs: [], history: null })), { error: false, runs: [], today: 0, more: false, failed: 0, ended: null }, "a history that cannot be read is not an empty one");
+  assert.equal(testQueue(() => ({ available: true, runs: [], history: Array.from({ length: 100 }, () => h(today, 1)) })).ended.length, 100, "every failure counted can be found");
 });
 
 test("seats: a CLI that calls itself gets a second one; unknown callers and odd names are safe", () => {
@@ -320,6 +392,35 @@ test("a review just approved stays on the table before its end is recorded; one 
     const { history } = read((await get(d.port, "/api/stream?view=list", { Cookie: `cr2_token=${d.token}` })).body, "sessions");
     const bad = history.find(s => s.id === "review-impl-20261205-003");
     assert.deepEqual([bad.reviewer, bad.model, bad.effort], ["unknown", null, null]);
+  } finally {
+    await d.close();
+  }
+});
+
+test("a session that cannot be read just now is not gone, and is there again once it can be", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const at = path.join(tmp, "locked"), sess = path.join(at, "shop", ".cross-review", "sessions"), id = "review-impl-20261222-001";
+  const put = title => writeSession(sess, id, { skill: "review-impl", created: NOW - 60, inputs: [`## USER_REQUEST\n${title}\n`], state: { pid: LIVE }, rounds: [{ status: "running", started: NOW - 50, elapsed: 0, acts: [] }] });
+  const dir = put("Cart."), state = path.join(dir, "state.json");
+  fs.symlinkSync(dir, path.join(sess, "review-impl-20261222-002"));
+  const d = await startV2({ root: at, now: () => NOW, isAlive });
+  const ask = (n = 1) => get(d.port, `/board/session?ws=shop&id=review-impl-20261222-00${n}`, { Cookie: `cr2_token=${d.token}` });
+  try {
+    assert.equal((await ask()).status, 200);
+    for (const [locked, mode] of [[sess, 0o300], [dir, 0o600]]) {
+      const was = fs.statSync(locked).mode;
+      fs.chmodSync(locked, mode);
+      try { assert.equal((await ask()).status, 503, `${path.basename(locked)} ${mode.toString(8)}`); } finally { fs.chmodSync(locked, was); }
+      assert.equal((await ask()).status, 200);
+    }
+    // a failed read is not kept: nothing but the permission changes back
+    put("A longer title.");
+    fs.chmodSync(state, 0);
+    assert.equal((await ask()).status, 503);
+    fs.chmodSync(state, 0o600);
+    assert.match((await ask()).body, /A longer title/);
+    assert.equal((await ask(2)).status, 404, "a link is no session");
+    fs.rmSync(dir, { recursive: true });
+    assert.equal((await ask()).status, 404);
   } finally {
     await d.close();
   }

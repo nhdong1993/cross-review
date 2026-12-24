@@ -2,9 +2,12 @@
 // the user's request (Q), one issue (its number) or a plain message (M). It reads what the shipped
 // dashboard's model already works out and writes nothing.
 //
-//   relay(parsed, {now, isAlive, wsName}) → { key parts, caller, worker, state, items, events, acts }
+//   relay(parsed, {now, isAlive, wsName}) → { key parts, caller, worker, state, items, events, acts, tests }
 
 import { classify } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
+import { attachTimes } from "../skill-packs/cross-review/scripts/lib/dashboard/activity.js";
+import { readLineTimes } from "../skill-packs/cross-review/scripts/lib/line-times.js";
+import { testRuns } from "./tests.mjs";
 
 // MCP client name → its CLI, as in the shipped dashboard's CALLER_FAMILY (ui/app.js)
 const CALLER_CLI = { "claude-code": "claude", "codex-mcp-client": "codex", "antigravity-client": "agy", devin: "devin" };
@@ -93,6 +96,7 @@ export function relay(parsed, { now, isAlive = () => false, wsName = "" } = {}) 
   const open = new Set(); // issues not settled
   const task = { issued: false, at: c, closed: false };
   const acts = [];
+  const tests = []; // the reviewer's commands that ran tests: from when, until when, and how the whole command ended ("" while it runs)
   let clock = start;
   const at = t => (clock = Math.max(clock, t || 0)); // files can disagree by a second; handoffs keep their order
 
@@ -121,19 +125,30 @@ export function relay(parsed, { now, isAlive = () => false, wsName = "" } = {}) 
       say: i ? firstLine(items[0] && items[0].text) : "",
     });
 
+    const last = [...upTo.thread].reverse().find(m => m.who === "rv" && m.round === r.round), running = last?.kind === "running";
+    const over = r.entry.completed_at || r.lastTime || startedAt;
+    const ran = new Map(); // the round's commands that ran tests → which
+    for (const it of r.items) { const found = it.raw ? testRuns(it.raw) : []; if (found.length) ran.set(it, found); }
+    const ends = ran.size ? attachTimes([...ran.keys()].map(it => ({ line: it.lastLine })), readLineTimes(parsed.dir, r.round), r.entry.started_at) : [];
+    [...ran].forEach(([it, found], n) => {
+      const open = it.status === "in_progress", stamp = t => (t === null ? null : running ? r.entry.started_at + t : Math.min(over, r.entry.started_at + t)); // no log line outlasts its round
+      const from = stamp(it.t) ?? startedAt, done = open ? null : stamp(ends[n].t);
+      // a reviewer that is gone finishes nothing: its open command stopped with it
+      tests.push({ t: from, runs: found, end: open ? (running ? "" : "stopped") : it.exitCode || it.status === "failed" ? "failed" : "ended", done: running && done === null ? null : Math.max(from, done ?? over) }); // an end nobody stamped: by the round's
+    });
+
     // enough activity to follow along: every round gets a share of ACTS_MAX and keeps its newest lines
     const timed = r.entry.started_at ? r.items.filter(it => it.t !== null) : [];
     const share = Math.max(1, Math.floor(ACTS_MAX / parsed.rounds.length) - LOG_LINES);
     const step = Math.ceil((timed.length - LOG_LINES) / share);
     timed.forEach((it, n) => {
       const older = timed.length - LOG_LINES - n;
-      if (older <= 0 || older % step === 0) acts.push([r.entry.started_at + it.t, clip(it.text, 90), it.kind, it.key]);
+      if (older <= 0 || older % step === 0) acts.push([r.entry.started_at + it.t, clip(ran.has(it) ? `Ran tests: ${ran.get(it).join("; ")}` : it.kind === "test" ? `Ran ${it.what}` : it.text, 90), ran.has(it) ? "test" : it.kind === "test" ? "run" : it.kind, it.key]);
     });
 
     // the reviewer hands it back
-    const last = [...upTo.thread].reverse().find(m => m.who === "rv" && m.round === r.round);
-    if (!last || last.kind === "running") return;
-    const doneAt = at(r.entry.completed_at || r.lastTime || startedAt);
+    if (!last || running) return;
+    const doneAt = at(over);
     const back = {};
     if (last.kind === "stopped") {
       // nothing was checked: the slips come back as they were
@@ -179,6 +194,6 @@ export function relay(parsed, { now, isAlive = () => false, wsName = "" } = {}) 
   for (const x of detail.ledger) items[x.id] = { title: x.title, where: x.location || "", severity: x.severity };
   return {
     id: summary.id, title: summary.title, wsName, skill: parsed.skill, caller, worker, model, effort, state: summary.state, label: summary.label, good, over,
-    warn: Boolean(summary.warn), since: summary.since, items, events, acts,
+    warn: Boolean(summary.warn), since: summary.since, items, events, acts, tests,
   };
 }

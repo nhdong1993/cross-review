@@ -17,24 +17,29 @@
   <button class="btn" id="theme" type="button">Dark</button>
 </div></div>
 
-<main class="wrap">
-  <header class="bar"><h1>Tasks</h1><span class="r" id="s-count"></span></header>
-  <div class="stage"><ul class="lanes" id="lanes"></ul><div class="note" id="note" role="status">Reading your sessions…</div></div>
-  <div class="deck">
-    <button class="btn play" id="play" type="button" disabled>Pause</button>
-    <button class="btn" id="live" type="button" hidden>Back to live</button>
-    <input type="range" id="scrub" min="0" max="1" step="any" value="0" aria-label="Moment shown" disabled>
-    <span class="clock" id="clock"></span>
-    <select id="speed" aria-label="Speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
-    <div class="legend"><span><i class="t-task"></i>task</span><span><i class="t-finding"></i>open issue</span><span><i class="t-fixed"></i>fixed</span><span><i class="t-disputed"></i>disputed</span><span><i class="t-blocked"></i>blocked</span><span><i class="t-withdrawn"></i>withdrawn</span></div>
-  </div>
-  <section class="detail" id="detail" hidden>
+<main>
+  <aside>
+    <section class="s-live"><header class="bar"><h1>Sessions</h1><span class="r" id="s-count"></span></header>
+      <div class="stage"><ul class="lanes" id="lanes"></ul><div class="note" id="note" role="status">Reading your sessions…</div></div></section>
+    <section class="s-tests" id="tests" hidden><header class="bar"><h2 title="The machine's test queue, whoever runs them">Tests on this machine</h2><span class="r" id="t-count"></span></header>
+      <div class="runs" id="t-runs"></div>
+      <details><summary id="t-today"></summary><div class="runs" id="t-ended"></div></details></section>
+    <section class="s-past"><header class="bar"><h2>Past</h2><span class="r" id="p-count"></span><input type="search" id="find" placeholder="Search title or folder" aria-label="Search past sessions"></header>
+      <div class="pastlist" id="past"></div></section>
+  </aside>
+  <section class="desk" id="detail" aria-label="The picked session" hidden>
     <header class="bar"><h2 id="h-title"></h2><span class="r" id="h-meta"></span><span class="modes"><button type="button" class="btn" data-mode="table">Table</button><button type="button" class="btn" data-mode="thread">Thread (v1)</button></span></header>
-    <div id="v-table"><div class="mat" id="mat"></div><div class="cols"><div class="list" id="rows"></div><div class="list feed" id="feed"></div></div></div>
+    <div id="v-table"><div class="mat" id="mat"></div>
+      <div class="deck">
+        <button class="btn play" id="play" type="button" disabled>Pause</button>
+        <button class="btn" id="live" type="button" hidden>Back to live</button>
+        <input type="range" id="scrub" min="0" max="1" step="any" value="0" aria-label="Moment shown" disabled>
+        <span class="clock" id="clock"></span>
+        <select id="speed" aria-label="Speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select>
+      </div>
+      <div class="cols"><div class="list" id="rows"></div><div class="side"><h3>Handoffs</h3><div class="list feed" id="feed"></div><h3 id="r-count"></h3><div class="list ran" id="ran"></div></div></div></div>
     <iframe id="v-thread" title="The session as the shipped dashboard shows it" hidden></iframe>
   </section>
-  <header class="bar"><h2>Past</h2><span class="r" id="p-count"></span><input type="search" id="find" placeholder="Search title or folder" aria-label="Search past sessions"></header>
-  <div class="pastlist" id="past"></div>
 </main>
 <iframe id="v1" title="The shipped dashboard" hidden></iframe>
 </body>
