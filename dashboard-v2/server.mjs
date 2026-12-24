@@ -5,6 +5,9 @@
 //
 //   node dashboard-v2/server.mjs [--root <dir>] [--port <n>] [--no-open]
 //
+// It shows the folders under the root, and any other with a review open now whose repository is in the
+// archive of closed reviews (~/.cross-review/history): try it on invented data under a temporary HOME.
+//
 // Bound to 127.0.0.1 and guarded like the shipped one: a token per run (link → cookie) and a Host check.
 
 import crypto from "node:crypto";
@@ -15,9 +18,11 @@ import { pipeline } from "node:stream";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { activeSessions } from "../skill-packs/cross-review/scripts/lib/active.js";
 import { createListWatcher, openBrowser, startDashboard } from "../skill-packs/cross-review/scripts/lib/dashboard/server.js";
 import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
 import { SCAN_DEPTH, sessionsDir } from "../skill-packs/cross-review/scripts/lib/dashboard/scan.js";
+import { loadHistory, repositoryOf } from "../skill-packs/cross-review/scripts/lib/history.js";
 import { relay, sides } from "./relay.mjs";
 import { testQueue } from "./tests.mjs";
 
@@ -134,6 +139,16 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
     try { return !fs.lstatSync(dir).isSymbolicLink() && fs.statSync(path.join(dir, "state.json")).isFile(); } catch (e) { return !["ENOENT", "ENOTDIR"].includes(e.code); }
   }
 
+  /** Follow the folders with a review open now in the repositories the archive of closed reviews names, wherever they are. */
+  function followOpen() {
+    let records;
+    try { records = loadHistory(); } catch { return; } // no archive
+    // one repository at a time: a damaged one hides only itself, and the next look tries again
+    for (const own of Map.groupBy(records, r => repositoryOf(r.workspace)).values()) try {
+      for (const s of activeSessions(own, { now: watcher.now(), isAlive: watcher.isAlive }).active) watcher.addWorkspace(s.workspace);
+    } catch {}
+  }
+
   /** What the page shows: sessions on the table (in progress, or just ended), and the rest by name. */
   let treesAt = -Infinity;
   let names = new Map(); // folder key → the name the list last gave it, which tells it from gone ones too
@@ -141,6 +156,7 @@ export async function startV2({ root = process.cwd(), port = 0, now, isAlive, ti
   function board() {
     if (performance.now() - treesAt > RESCAN_MS) {
       for (const dir of checkouts(watcher.root)) try { watcher.addWorkspace(dir); } catch {} // gone, or without reviews
+      followOpen();
       treesAt = performance.now();
     }
     const list = watcher.snapshot({ maxScanAgeMs: RESCAN_MS });

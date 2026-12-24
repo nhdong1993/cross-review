@@ -44,7 +44,7 @@ node docs/screenshots.mjs                                           # README pic
 node demo/build.mjs <dir>                                           # landing page's dashboard demo: real UI + recorded invented data (demo/story.mjs)
 node video/build.mjs                                                # landing page's promo video (video/out/; needs ffmpeg and Chrome)
 node skill-packs/cross-review/scripts/review-runner.js dashboard --root <temp fixture dir>   # dashboard by hand
-node dashboard-v2/server.mjs [--root D] [--port N] [--no-open]       # dashboard v2 (agents passing issues at a table): separate, read-only, not in the npm package
+node dashboard-v2/server.mjs [--root D] [--port N] [--no-open]       # dashboard v2 (agents passing issues at a table): separate, read-only, not in the npm package; also shows folders outside the root with a review open now, when `~/.cross-review/history` names their repository (invented data: temporary HOME)
 node tests/dashboard-v2-ui.mjs                                      # dashboard v2 in headless Chrome (CHROME=<path>)
 node tests/dashboard-v3-ui.mjs                                      # dashboard v3 (dashboard-v3/, the sessions as a map; served by v2's server at /v3/) in headless Chrome
 ```

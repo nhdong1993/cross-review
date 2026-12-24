@@ -1,16 +1,22 @@
 // Dashboard v2 (dashboard-v2/): sessions told as handoffs, the replay clock, and its read-only server.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { clip, firstLine, relay, sides } from "../dashboard-v2/relay.mjs";
 import { startV2, withoutLists } from "../dashboard-v2/server.mjs";
 import { shellCommands, testQueue, testRuns } from "../dashboard-v2/tests.mjs";
 import { buildTimeline, fateOf, realAt, stateAt } from "../dashboard-v2/timeline.js";
+import { activeSessions } from "../skill-packs/cross-review/scripts/lib/active.js";
 import { readSession } from "../skill-packs/cross-review/scripts/lib/dashboard/model.js";
+import { loadHistory } from "../skill-packs/cross-review/scripts/lib/history.js";
 import { buildFixture, buildPlans, buildReviewerFixture, writeSession } from "./helpers/dashboard-fixture.js";
 
 const NOW = 1_797_000_000;
@@ -469,6 +475,94 @@ test("a review running in a git worktree is on the table, in a hidden folder or 
   } finally {
     await d.close();
   }
+});
+
+/** A home folder of its own for one test, and what puts a repository into its archive of closed reviews. */
+function ownHome(t, name) {
+  const home = path.join(tmp, name), was = process.env.HOME;
+  process.env.HOME = process.env.USERPROFILE = home;
+  fs.mkdirSync(home);
+  t.after(() => { process.env.HOME = process.env.USERPROFILE = was; });
+  let n = 0;
+  return workspace => {
+    const dir = path.join(home, ".cross-review", "history"), key = `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${key}.json`), JSON.stringify({ v: 1, history_key: key, id: "review-impl-20261015-901", skill: "review-impl", workspace, title: `Closed in ${path.basename(workspace)}.`, state: "approve", rounds: 1, issues: "", issueCount: 0, model: null, reviewer: "codex", reviewerSeconds: 9, createdAt: NOW - 9000, endedAt: NOW - 8900 }));
+  };
+}
+
+test("a review running outside the root, known from the archive: found while it runs, kept after, whatever else is damaged", async t => {
+  const archive = ownHome(t, "home-far"), far = name => path.join(tmp, "far", name), near = path.join(tmp, "near");
+  const review = (dir, n, title, state = {}, round = { status: "running", started: NOW - 50, elapsed: 0, acts: [] }) => writeSession(path.join(dir, ".cross-review", "sessions"), `review-impl-20261222-00${n}`, {
+    skill: "review-impl", mode: "working-tree", created: NOW - 9000, inputs: [`## USER_REQUEST\n${title}\n`], state: { pid: LIVE, ...state }, rounds: [round],
+  });
+  const closed = [{ ended_at: NOW - 8000, end_outcome: "finalized" }, { status: "completed", started: NOW - 8900, elapsed: 60, review: "### VERDICT\n- Status: APPROVE\n- Reason: Fine.\n" }];
+  review(path.join(near, "app"), 1, "Near.");
+  // the running one is in a worktree, which the archive does not name: its repository is what it names
+  const link = path.join(far("yard"), ".git", "worktrees", "yard-fix");
+  fs.mkdirSync(link, { recursive: true });
+  fs.writeFileSync(path.join(link, "gitdir"), `${path.join(far("yard-fix"), ".git")}\n`);
+  review(far("yard-fix"), 1, "Yard, before.", ...closed);
+  review(far("yard-fix"), 2, "Yard.");
+  review(far("later"), 1, "Later, before.", ...closed);
+  review(far("closed"), 1, "Closed.", ...closed);
+  review(far("stranger"), 1, "Stranger."); // never in the archive
+  const gone = path.join(far("yard-fix"), "gone"); // archived below a followed folder: its row comes along, as in v1
+  const broken = review(far("broken"), 1, "Broken.", { started_at: { toString: "bad" } });
+  fs.writeFileSync(path.join(broken, "rounds.json"), JSON.stringify([{ round: 1, status: "running", started_at: null }]));
+
+  let late = 0; // the look for folders goes by the machine's clock, not the sessions'
+  for (const o of [performance, Date]) { const clock = o.now.bind(o); t.mock.method(o, "now", () => clock() + late); }
+  const d = await startV2({ root: near, now: () => NOW, isAlive, tickMs: 50 });
+  t.after(() => d.close());
+  const Cookie = `cr2_token=${d.token}`;
+  const board = async () => { const { body } = await get(d.port, "/board/stream", { Cookie }); return { live: read(body, "live"), past: read(body, "past").past }; };
+  const titles = l => l.map(s => s.title).sort();
+
+  assert.deepEqual(titles((await board()).live), ["Near."], "no archive yet");
+
+  for (const dir of [far("broken"), far("yard"), far("later"), far("closed"), gone]) archive(dir); // the broken one is read first
+  fs.writeFileSync(path.join(process.env.HOME, ".cross-review", "history", "00000000-0000-4000-8000-000000000000.json"), "{");
+  assert.throws(() => activeSessions(loadHistory(), { now: NOW, isAlive }), TypeError, "one broken repository fails a look at all of them");
+  late += 11000;
+  const files = tree(tmp);
+  const { live, past } = await board();
+  assert.deepEqual([titles(live), titles(past)], [["Near.", "Yard."], ["Yard, before."]]);
+  const list = read((await get(d.port, "/api/stream?view=list", { Cookie })).body, "sessions");
+  assert.deepEqual([titles(list.active), titles(list.history)], [["Near.", "Yard."], ["Closed in gone.", "Yard, before."]]);
+  const yard = live.find(s => s.title === "Yard.");
+  for (const url of ["/board/session", "/api/session"]) assert.equal((await get(d.port, `${url}?ws=${encodeURIComponent(yard.ws)}&id=${yard.id}`, { Cookie })).status, 200, url);
+  assert.deepEqual(tree(tmp), files, "nothing is written");
+
+  review(far("later"), 2, "Later.");
+  assert.deepEqual(titles((await board()).live), ["Near.", "Yard."], "not before the next look");
+  late += 11000;
+  assert.deepEqual(titles((await board()).live), ["Later.", "Near.", "Yard."]);
+  review(far("later"), 2, "Later.", ...closed);
+  late += 11000;
+  const after = await board();
+  assert.deepEqual([titles(after.live), titles(after.past)], [["Near.", "Yard."], ["Later, before.", "Later.", "Yard, before."]]);
+});
+
+test("the command line finds a review outside the root, known from the archive", async t => {
+  const archive = ownHome(t, "home-cli"), at = path.join(tmp, "cli"), empty = path.join(at, "empty"), now = Math.floor(Date.now() / 1000);
+  fs.mkdirSync(empty, { recursive: true });
+  const review = (name, state, threadId, round) => {
+    writeSession(path.join(at, name, ".cross-review", "sessions"), "review-impl-20261222-001", { skill: "review-impl", mode: "working-tree", created: now - 9000, inputs: [`## USER_REQUEST\n${name}\n`], threadId, state, rounds: [{ started: now - 9000, elapsed: 60, ...round }] });
+    archive(path.join(at, name));
+  };
+  review("running", { pid: process.pid }, null, { status: "running", acts: [] }); // no thread yet: only its process tells it is alive
+  review("forgotten", {}, undefined, { status: "completed", review: "### ISSUE-1: Gap\n- Category: correctness\n- Severity: low\n- Location: a.js:1\n- Problem: Invented.\n\n### VERDICT\n- Status: REVISE\n- Reason: One gap.\n" });
+  const files = tree(tmp);
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../dashboard-v2/server.mjs", import.meta.url)), "--root", empty, "--no-open"], { stdio: ["ignore", "pipe", "inherit"] });
+  const gone = once(child, "exit");
+  t.after(() => { child.kill(); return gone; });
+  const [line] = await Promise.race([once(createInterface({ input: child.stdout }), "line"), gone.then(() => assert.fail("the server stopped before it gave its link"))]);
+  const link = new URL(line.match(/http:\S+/)[0]);
+  const Cookie = (await get(link.port, link.pathname + link.search)).headers["set-cookie"][0].split(";")[0];
+  const list = read((await get(link.port, "/api/stream?view=list", { Cookie })).body, "sessions");
+  assert.deepEqual([list.active.map(s => s.title), list.workspaces.map(w => w.name)], [["running"], ["running"]]);
+  assert.deepEqual(tree(tmp), files, "nothing is written");
 });
 
 test("the shipped session stream comes without the workspace's list, ends when its source does, and an idle dashboard is put away", async () => {
