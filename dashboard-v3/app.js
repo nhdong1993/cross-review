@@ -17,6 +17,8 @@ const clockText = t => {
 };
 const face = a => `<span class="face"><img src="/avatars/${a.face}.${["claude", "codex", "you"].includes(a.face) ? "png" : "svg"}" alt=""></span>`;
 const chip = a => `<span class="chip k-${a.face}">${esc(a.chip)}</span>`;
+const KINDS = new Map([["review-impl", "impl"], ["review-plan", "plan"], ["review-think", "think"], ["review-pr", "pr"], ["delegate-impl", "delegate"]]);
+const kind = s => `<span class="kind" role="img" aria-label="${esc(s.skill)}" title="${esc(s.skill)}">${esc(KINDS.get(s.skill) || s.skill)}</span>`;
 const runOf = s => `<span class="run"><span title="${esc(s.model)}">${esc(s.model.split("/").at(-1))}</span>${s.effort ? `<em class="eff e-${esc(s.effort)}">${esc(s.effort)}</em>` : ""}</span>`;
 
 const BUCKETS = [["work", "Working"], ["turn", "Answering"], ["stuck", "Stuck or stopped"], ["done", "Done"]];
@@ -25,11 +27,55 @@ const QUIET = 2, FOLDERS = 6, ISSUES = 8, TESTS = 3, LOG = 100, STEP = 20;
 
 let live = null, past = null, queue = null;
 let sel = null; // the session on show
+let lookedUp = null; // the closed one the person asked for by its line in the log: on show in spite of that, until it is restored or closed anew
 let chosen = null, folder = ""; // what the person asked for: kept while it is away, since one that changes sides is gone for a moment
 let tab = "all", only = false; // only: what runs, not what was
 const more = new Map(); // what the person unfolded → how many more of it
 const upTo = (key, n) => n + (more.get(key) || 0);
 const read = new Map(); // key of a past session → { line, s }: its handoffs, once read; s is null when that failed
+
+// ---------- the reviews the person closed: off the map in this browser, nothing is written to a review ----------
+
+const closed = new Map(); // session → its rounds at that time: one more, and it is back. The end can be written long after the last answer, so no clock tells that
+const nameOf = s => `${s.project} ${s.key}`;
+const isClosed = e => e.ended && closed.get(nameOf(e.s)) >= e.rounds;
+const SLOT = "v3-closed "; // each closing is an item of its own, so tabs do not write over one another
+/** One closing as it is now: its rounds, or null when there is none. */
+function mark(name, rounds) {
+  if (rounds === null) closed.delete(name); else closed.set(name, rounds);
+  if (name === lookedUp) lookedUp = null;
+}
+const hear = (item, value) => mark(item.slice(SLOT.length), /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null);
+try { for (const [item, value] of Object.entries(localStorage)) if (item.startsWith(SLOT)) hear(item, value); } catch {} // no storage
+addEventListener("storage", e => { // another tab
+  if (!e.key?.startsWith(SLOT)) return;
+  hear(e.key, e.newValue);
+  later(); // Restore sends one for each
+});
+/** shortcut: the closings only add up, to be pruned when a browser refuses one more; until then that one lasts as long as the page. */
+function setClosed(e, on) {
+  const name = nameOf(e.s);
+  mark(name, on ? e.rounds : null);
+  try { if (on) localStorage.setItem(SLOT + name, e.rounds); else localStorage.removeItem(SLOT + name); } catch {}
+}
+function closeCard(key) {
+  const it = () => list.find(e => e.s.key === key), seen = it().rounds;
+  draw(); // what was heard since the last drawing first: this one can be at work again, or it or the one beside it gone
+  const cards = [...world.querySelectorAll(".session")].map(c => c.dataset.s), at = cards.indexOf(key), e = it();
+  let next = at < 0 ? sel : key;
+  if (at >= 0 && e.ended && e.rounds === seen) {
+    next = cards[at + 1] ?? cards[at - 1];
+    setClosed(e, true);
+    if (key === sel) sel = chosen = next ?? null;
+    draw();
+  }
+  give(nodes.get(`s:${next}`) || $("#restore:not([hidden])") || $("#running"));
+}
+function restoreCards() {
+  for (const e of shown()) if (isClosed(e)) setClosed(e, false);
+  draw();
+  give(nodes.get(`s:${sel}`) || $("#running")); // none when what was closed got too old just now
+}
 
 // ---------- what the sessions say ----------
 
@@ -85,18 +131,24 @@ function detail(key = sel) {
 
 const map = $("#map"), world = $("#world"), edges = $("#edges");
 const COL = { you: 0, group: 150, session: 425 }, ISSUE = 41 + 280, PAD = 28, SMALL = .75; // left edges, the issues with the gap before them (as wide as app.css draws them), the margin around it all, the smallest it is fitted to
-const CARD = 324, MIN = 240; // a reviewer card is as wide as the person drags it, all of them alike; narrower than MIN its state is cut ("Reading the answer 1:07:26")
+const CARD = 324, MIN = 270; // a reviewer card is as wide as the person drags it, all of them alike; narrower than MIN its state is cut ("Reading the answer 1:07:26")
 let want = CARD, card = CARD; // what was asked for, and what there is room for
 try { const w = Number(localStorage.getItem("v3-card")); if (w > 0 && w < Infinity) want = w; } catch {} // no storage: not kept, nothing more
 const nodes = new Map(); // id → its element, in the order a phone lists them
 let boxes = new Map(); // id → { x, y, w, h } on the map
 let bounds = { top: 0, height: 1 };
 let view = { x: 0, y: 0, k: 1 }, moved = false; // moved: the person placed the map, so it is not fitted again
+let origin = 0; // where the map began on the page at the last placing: the numbers above it can push it
+let beside = 0; // the issues' top, from the picked card's: it stays, and they grow downwards
+let aim = "fit", aimed = null; // what the next drawing does to the view: "fit" it, look after the one just "pick"ed, or nothing: then the picked card stays where it is on the screen; aimed: the one picked at the last
+const refit = () => { moved = false; aim = "fit"; };
 let sizing = false; // a card's edge is being dragged: the map holds still under it
 
+let given = false; // the page moves the focus, nobody went there: the map does not follow
+const give = el => { given = true; el.focus({ preventScroll: true }); given = false; };
 const room = () => Math.max(MIN, Math.floor((map.clientWidth - PAD * 2) / SMALL - ISSUE)); // as wide as a fitted map still shows whole, with its issues
 function sync(list) {
-  const was = new Map(nodes);
+  const was = new Map(nodes), focus = document.activeElement;
   nodes.clear();
   let at = edges.nextElementSibling;
   for (const { id, tag = "div", cls, html, data = {}, props } of list) {
@@ -111,6 +163,7 @@ function sync(list) {
     if (el === at) at = at.nextElementSibling; else world.insertBefore(el, at);
   }
   for (const el of was.values()) el.remove();
+  if (focus !== document.activeElement && world.contains(focus)) give(focus); // moving it took the focus away
 }
 
 const youNode = { id: "you", cls: "node you", html: `${face({ face: "you" })}<b>You</b>` };
@@ -119,17 +172,20 @@ const threadOf = s => `#/s/${encodeURIComponent(s.ws)}/${encodeURIComponent(s.id
 const threadNode = ({ s }) => ({ id: `t:${s.key}`, tag: "button", cls: "thread", data: { peek: s.key }, html: `<svg viewBox="0 0 24 24" role="img" aria-label="Open the thread of ${esc(s.title)}"><title>Open thread</title><path d="M21 12a8 8 0 0 1-8 8H4l1.8-3.2A8 8 0 1 1 21 12Z"/></svg>` });
 /** The card's right edge, to drag or to move with the arrow keys; the keyboard stops at the picked one's only. */
 const gripNode = ({ s }) => ({ id: `e:${s.key}`, cls: "grip", html: "", data: { grip: s.key }, props: { role: "separator", ariaOrientation: "vertical", ariaLabel: "Width of the reviewer cards", ariaHidden: s.key === sel ? null : "true", tabIndex: s.key === sel ? 0 : -1 } });
+/** Its height is the same for as long as it runs, and the same from its end on: no line comes, goes or wraps with what it says, or the whole map would jump. */
 function sessionNode(e) {
-  const { s } = e, tally = [e.rounds ? `Round ${e.rounds}` : "", e.live ? (e.issues ? `${e.settled}/${e.issues} settled` : "No issues yet") : e.issues ? count(e.issues, "issue") : "No issues"].filter(Boolean).join(", ");
-  const tree = s.tree ? `<span class="line"><span class="text tree" title="${esc(s.tree)}">in ${esc(s.tree)}</span></span>` : "";
+  const { s } = e, tally = [e.rounds ? `Round ${e.rounds}` : "", !e.issues ? (e.ended ? "No issues" : "No issues yet") : e.ended ? count(e.issues, "issue") : `${e.settled}/${e.issues} settled`].filter(Boolean).join(", ");
+  const tree = s.tree ? `<span class="line"><span class="text tree" title="${esc(s.tree)}">in ${esc(s.tree)}</span></span>` : "", told = `<span class="tally" title="${tally}">${tally}</span>`;
   return {
-    id: `s:${s.key}`, tag: "button", cls: `node session b-${e.bucket}${e.live ? "" : " past"}${s.key === sel ? " on" : ""}`, data: { s: s.key },
+    id: `s:${s.key}`, tag: "button", cls: `node session b-${e.bucket}${e.ended ? " past" : ""}${s.key === sel ? " on" : ""}`, data: { s: s.key },
     // the words that change every second are written apart, or the ring would start over with them
-    html: `<span class="spin"></span>${face(s.worker)}<span class="txt"><b title="${esc(s.title)}">${esc(s.title)}</b><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span>${e.live ? `<span class="line wraps"><span class="now"></span><span class="tally">${tally}</span></span>${e.issues ? `<progress max="${e.issues}" value="${e.settled}"></progress>` : ""}${s.tests.length ? `<span class="line"><span>${testsOf(s)}</span></span>` : ""}${tree}<span class="act"></span>` : `<span class="line wraps"><span class="now">${esc(s.label)}</span><span class="tally">${tally}</span></span>${tree}`}</span><i class="dot"></i>`,
+    html: `<span class="spin"></span>${face(s.worker)}<span class="txt"><span class="title">${kind(s)}<b title="${esc(s.title)}">${esc(s.title)}</b></span><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span>${e.ended ? `<span class="line"><span class="now">${esc(e.live ? standing(s)[1] : s.label)}</span>${told}</span>${tree}` : `<span class="line"><span class="now"></span></span><span class="line">${told}${s.tests.length ? `<span>${testsOf(s)}</span>` : ""}</span>${tree}<span class="act"></span>`}</span><i class="dot"></i>${!e.ended && e.issues ? `<progress max="${e.issues}" value="${e.settled}"></progress>` : ""}`,
   };
 }
+/** In the corner of a card that is over; beside it, not in it, as the thread's button is. */
+const closeNode = ({ s }) => ({ id: `x:${s.key}`, tag: "button", cls: "close-card", data: { close: s.key }, html: `<svg viewBox="0 0 24 24" role="img" aria-label="Close ${esc(s.title)}"><title>Close: off the map, still in the log</title><path d="M6 6l12 12M18 6 6 18"/></svg>` });
 /** The reviewer's own test runs in this review, not the machine's. */
-const testsOf = s => { const bad = s.tests.filter(x => x.end === "failed").length; return `${count(s.tests.length, "test run")}${bad ? `, <span class="s-high">${bad} failed</span>` : ""}`; };
+const testsOf = s => { const bad = s.tests.filter(x => x.end === "failed").length; return `${count(s.tests.length, "test")}${bad ? `, <span class="s-high">${bad} failed</span>` : ""}`; };
 function issueNode(s) {
   const head = (n, rest) => `<header><b>${n}</b>${s ? `<button type="button" data-peek="${esc(s.key)}">Open thread</button>` : ""}</header>${rest}`;
   if (!s) return { id: "issues", cls: "node issues", html: head("Issues", `<p>${read.get(sel)?.s === null ? "This session cannot be read." : "Reading…"}</p>`) };
@@ -152,18 +208,33 @@ function curve(a, b) {
   return `M${x1} ${y1}C${x1 + mid} ${y1} ${x2 - mid} ${y2} ${x2} ${y2}`;
 }
 
+/** What of a list the map shows: of each project what runs, the picked one and the newest ended, up to a place. A closed one keeps its place, or the next would come up in it and no room be won; an older one is there for as long as it is picked. */
+function folded(list) {
+  const groups = [...Map.groupBy(list, e => e.s.project)].map(([id, es]) => { // the project of the newest live session comes first
+    const ended = es.filter(e => e.ended), near = new Set(ended.slice(0, upTo(`ws:${id}`, QUIET)).filter(e => !isClosed(e)));
+    const some = es.filter(e => !e.ended || e.s.key === sel || near.has(e));
+    return { id, es, ended, some, earlier: ended.filter(e => !isClosed(e) && !some.includes(e)).length };
+  });
+  const open = groups.filter(({ some, earlier }, n) => some.some(e => !e.ended || e.s.key === sel) || (n < upTo("folders", FOLDERS) && (some.length || (earlier && more.has("folders")))));
+  return { groups, open, away: groups.filter(g => !open.includes(g) && (g.some.length || g.earlier)).length };
+}
+/** The next ones of a project, or the next projects: past those on the map already or with nothing left to show, or a press would do nothing. */
+function unfold(key) {
+  const { groups, open } = folded(list), group = groups.find(g => `ws:${g.id}` === key), first = group ? QUIET : FOLDERS;
+  const of = group ? group.ended : groups, adds = x => (group ? !isClosed(x) && !group.some.includes(x) : !open.includes(x) && (x.some.length || x.earlier));
+  let upto = upTo(key, first);
+  for (let n = STEP; upto < of.length && n; upto++) if (adds(of[upto])) n--;
+  more.set(key, upto - first);
+}
+
 let plan = []; // [group, what stands beside it], top to bottom
 let links = []; // [id, from box, to box, class], drawn left to right
 const paths = new Map(); // link id → its curve, which a slip flies along
-function drawMap(list) {
-  const groups = [...Map.groupBy(list, e => e.s.project)]; // the project of the newest live session comes first
-  const open = groups.filter(([, es], n) => n < upTo("folders", FOLDERS) || es.some(e => e.live && !e.ended || e.s.key === sel));
+function drawMap({ open, away }) {
   const out = [youNode];
   plan = [];
   links = [];
-  for (const [id, es] of open) {
-    let quiet = 0;
-    const some = es.filter(e => !e.ended || e.s.key === sel || quiet++ < upTo(`ws:${id}`, QUIET));
+  for (const { id, es, some, earlier } of open) {
     const callers = [...new Map(es.map(e => [e.s.caller.id, e.s.caller])).values()];
     // since when an agent has the turn; of all it has to answer, the one that waits longest
     const waits = c => Math.min(...es.filter(e => e.live && !e.ended && e.bucket === "turn" && e.s.caller.id === c.id).map(e => fold(e.s).sentAt));
@@ -171,21 +242,23 @@ function drawMap(list) {
     links.push({ id: `y:${id}`, from: "you", to: `g:${id}`, cls: es.some(e => !e.ended) ? "warm" : "" });
     const ids = [];
     for (const e of some) {
-      out.push(sessionNode(e), threadNode(e), gripNode(e));
+      out.push(sessionNode(e), threadNode(e), ...(e.ended ? [closeNode(e)] : []), gripNode(e));
       ids.push(`s:${e.s.key}`);
       links.push({ id: `s:${e.s.key}`, from: `g:${id}`, agent: e.s.caller.id, to: `s:${e.s.key}`, cls: e.ended ? "" : `b-${e.bucket}` });
       if (e.s.key === sel) { out.push(issueNode(detail())); links.push({ id: "issues", from: `s:${e.s.key}`, to: "issues", cls: "pick" }); }
     }
-    if (es.length > some.length) { out.push({ id: `m:${id}`, tag: "button", cls: "node rest", data: { more: `ws:${id}` }, html: `${es.length - some.length} earlier` }); ids.push(`m:${id}`); }
+    if (earlier) { out.push({ id: `m:${id}`, tag: "button", cls: "node rest", data: { more: `ws:${id}` }, html: `${earlier} earlier` }); ids.push(`m:${id}`); }
     plan.push([`g:${id}`, ids]);
   }
-  if (groups.length > open.length) { out.push({ id: "folders", tag: "button", cls: "node rest", data: { more: "folders" }, html: `${count(groups.length - open.length, "more project")}` }); plan.push([null, ["folders"]]); }
-  sync(list.length ? out : []);
-  tickWords(list);
+  if (away) { out.push({ id: "folders", tag: "button", cls: "node rest", data: { more: "folders" }, html: `${count(away, "more project")}` }); plan.push([null, ["folders"]]); }
+  sync(open.length || away ? out : []);
+  tickWords(list); // before they are measured: a line without words has no height
   place();
 }
 
 function place() {
+  const was = boxes.get(`s:${sel}`);
+  if (sel !== aimed) { aim ||= "pick"; aimed = sel; }
   card = Math.max(MIN, Math.min(want, room()));
   world.style.setProperty("--card", `${card}px`);
   boxes = new Map();
@@ -201,14 +274,18 @@ function place() {
       const b = boxes.get(id);
       if (id.startsWith("s:")) {
         const thread = id.replace("s", "t");
-        set(thread, b.x + b.w - size(thread).w - 6, at + 22);
+        set(thread, b.x + b.w - size(thread).w - 6, at + 27);
+        if (nodes.has(id.replace("s", "x"))) set(id.replace("s", "x"), b.x + b.w - 32, at + 2);
       }
       at += b.h + 10;
     }
     y += tall + 34;
   }
   const mine = boxes.get(`s:${sel}`), max = room();
-  if (nodes.has("issues") && mine) set("issues", mine.x + mine.w + 41, mine.y + mine.h / 2 - size("issues").h / 2);
+  if (nodes.has("issues") && mine) {
+    if (aim) beside = (mine.h - size("issues").h) / 2;
+    set("issues", mine.x + mine.w + 41, mine.y + beside);
+  }
   if (nodes.has("you")) set("you", COL.you, (mine ? mine.y + mine.h / 2 : (y - 34) / 2) - 32); // beside the picked one, so in sight with it
   for (const [id, b] of boxes) if (id.startsWith("s:")) { // after all the measuring: a height set in between makes the browser lay out again for every card
     const grip = Object.assign(nodes.get(id.replace("s", "e")), { ariaValueNow: card, ariaValueMin: MIN, ariaValueMax: max });
@@ -226,8 +303,15 @@ function place() {
     paths.set(l.id, curve(from, boxes.get(l.to)));
     return `<path class="${l.cls}" d="${paths.get(l.id)}"/>`;
   }).join(""));
-  if (!moved && !sizing) fit();
+  if (held || !boxes.size) return; // the pointer has the map; or there is nothing to look at yet
+  const ready = !sel || detail() || read.get(sel)?.s === null; // its issues are read, or cannot be
+  const kept = { ...view, y: view.y + (was && mine ? (was.y - mine.y) * view.k : 0) + origin - map.offsetTop };
+  origin = map.offsetTop;
+  if (!moved && (aim === "fit" || (aim === "pick" && ready && !inSight(kept)))) fit(); else look(kept);
+  aim = aim && !ready ? "pick" : ""; // one not picked just now is only read again, as when it becomes a past one
 }
+/** Whether the picked one and its issues are whole on the screen, seen like that. */
+const inSight = ({ x, y, k }) => [`s:${sel}`, "issues"].every(id => { const b = boxes.get(id); return !b || (b.y * k + y >= 0 && (b.y + b.h) * k + y <= map.clientHeight && b.x * k + x >= 0 && (b.x + b.w) * k + x <= map.clientWidth); });
 
 /** Everything in sight; when that would be too small to read, the picked session in the middle and its issues whole: "You" is cut off first. */
 function fit() {
@@ -299,9 +383,9 @@ function drawLog(list) {
 
 /** What moves every second: how long, and what the reviewer does right now. */
 function tickWords(list) {
-  const write = (at, text) => { if (at.textContent !== text) at.textContent = text; };
-  for (const { s, live, bucket } of list) {
-    const el = live && nodes.get(`s:${s.key}`);
+  const write = (at, text) => { if (at.textContent !== text) at.textContent = at.title = text; };
+  for (const { s, live, ended, bucket } of list) {
+    const el = live && !ended && nodes.get(`s:${s.key}`);
     if (!el) continue;
     write(el.querySelector(".now"), standing(s)[1]);
     write(el.querySelector(".act"), bucket === "work" ? s.acts.findLast(a => a[3].startsWith(`${fold(s).round}:`))?.[1] || "" : "");
@@ -328,7 +412,7 @@ function drawPeek() {
   if (known) $("#peek-title").textContent = $("#peek-title").title = known.title; // it can begin without one, too
   peek.className = `peek b-${peekWords()[0]}`;
   if (!s) return; // what was read stays
-  put($("#peek-who"), `<span class="spin"></span>${face(s.worker)}<span class="txt"><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span><span class="line"><span class="now"></span></span></span>`);
+  put($("#peek-who"), `<span class="spin"></span>${face(s.worker)}<span class="txt"><span class="line"><span class="duo">${chip(s.caller)}➜${chip(s.worker)}</span>${runOf(s)}</span><span class="line">${kind(s)}<span class="now"></span></span></span>`);
   if (!follow) return; // the server thins out the older lines as more come: the place would be lost
   // by round, not by time: one can begin in the second the one before it ended
   put(feed, s.events.map(x => `<p><time>${esc(clockText(x.t))}</time> <b>${esc(nameIn(s, x.from))}</b> ${esc(x.text)}${x.say ? `<small>${esc(x.say)}</small>` : ""}</p>${x.to === s.worker.id ? s.acts.filter(a => a[3].startsWith(`${x.r}:`)).map(a => `<p class="did"><time>${esc(clockText(a[0]))}</time> ${esc(a[1])}</p>`).join("") : ""}`).join(""));
@@ -351,7 +435,7 @@ function openPeek(key, by) {
   follow = true;
   put(feed, "");
   $("#peek-full").dataset.open = threadOf(listed(key));
-  put($("#peek-who"), '<span class="line"><span class="now"></span></span>');
+  put($("#peek-who"), `<span class="line">${kind(listed(key))}<span class="now"></span></span>`);
   peek.hidden = false;
   draw();
   $("#peek-full").focus();
@@ -378,37 +462,48 @@ function draw() {
   const hours = Number($("#span").value);
   expires = hours ? Math.min(...all.filter(e => !e.live).map(e => e.at + hours * 3600)) : Infinity;
   const has = key => list.find(e => e.s.key === key), first = list.find(e => e.bucket === "work");
+  if (has(chosen) && isClosed(has(chosen)) && lookedUp !== nameOf(has(chosen).s)) chosen = null; // closed since, in another tab
   if (has(chosen)) sel = chosen;
-  else if (!has(sel) || (has(sel).ended && first)) sel = (first || list[0])?.s.key ?? null; // nobody asked for it: one that is over makes room
-  $("#note").hidden = list.length > 0;
-  put($("#note"), all.length ? 'Nothing is running right now. <button type="button" data-all>Show all</button>' : live.length + past.length ? "No review in this time. Choose a longer time or another project above." : "No reviews found. Start one, or run the dashboard with --root on the folder that holds your projects.");
+  else if (!has(sel) || isClosed(has(sel)) || (has(sel).ended && first)) { // nobody asked for it: one that is over makes room
+    sel = null;
+    sel = (first || folded(list).open.flatMap(g => g.some)[0])?.s.key ?? null;
+  }
+  const gone = only ? 0 : all.filter(isClosed).length, shape = folded(list);
+  $("#restore").hidden = !gone;
+  put($("#restore"), `Restore ${gone} closed`);
+  $("#note").hidden = shape.open.length + shape.away > 0;
+  put($("#note"), list.length ? "Every review here is closed. The log still lists them." : all.length ? 'Nothing is running right now. <button type="button" data-all>Show all</button>' : live.length + past.length ? "No review in this time. Choose a longer time or another project above." : "No reviews found. Start one, or run the dashboard with --root on the folder that holds your projects.");
   drawNumbers(all);
   drawPeek(); // before the words are written
-  drawMap(list);
+  drawMap(shape);
   drawLog(list);
 }
 
 // ---------- controls ----------
 
-$("#span").onchange = () => { moved = false; draw(); };
-$("#running").onclick = () => { only = !only; moved = false; draw(); };
-$("#folder").onchange = () => { folder = $("#folder").value; moved = false; draw(); };
+$("#span").onchange = () => { refit(); draw(); };
+$("#running").onclick = () => { only = !only; refit(); draw(); };
+$("#folder").onchange = () => { folder = $("#folder").value; refit(); draw(); };
 document.addEventListener("click", e => {
   const at = q => e.target.closest(q)?.dataset;
   const o = at("[data-open]"), s = at("[data-s]"), m = at("[data-more]"), t = at("[data-tab]"), z = at("[data-zoom]");
   if (o) openPopup(o.open, e.target.closest("[data-open]"));
   if (at("[data-peek]")) openPeek(at("[data-peek]").peek, e.target.closest("[data-peek]"));
   if (e.target.closest("#peek .close")) closePeek();
+  if (at("[data-close]")) closeCard(at("[data-close]").close);
+  if (e.target.closest("#restore")) restoreCards();
   if (at("[data-all]")) { $("#running").click(); $("#running").focus(); }
   if (s) {
     if (read.get(s.s)?.s === null) read.delete(s.s); // it could not be read: asked again
     if (s.s !== sel) { more.delete("issues"); more.delete("tests"); }
     sel = chosen = s.s; folder = $("#folder").value; // picked with another project away: that one is not waited for any more
-    if (e.target.closest(".entry")) moved = false; // it may lie out of sight
+    const mine = list.find(x => x.s.key === sel);
+    lookedUp = isClosed(mine) ? nameOf(mine.s) : null;
+    if (e.target.closest(".entry")) { moved = false; aim ||= "pick"; } // it may lie out of sight
   }
-  if (m) more.set(m.more, (more.get(m.more) || 0) + (m.more.startsWith("log:") ? LOG : STEP));
+  if (m) { if (/^(ws:|folders$)/.test(m.more)) unfold(m.more); else more.set(m.more, (more.get(m.more) || 0) + (m.more.startsWith("log:") ? LOG : STEP)); }
   if (t) tab = t.tab;
-  if (z) { if (Number(z.zoom)) zoom(Number(z.zoom)); else if (!sizing) { moved = false; fit(); } }
+  if (z) { if (Number(z.zoom)) zoom(Number(z.zoom)); else if (!sizing) { refit(); place(); } }
   if (s || m || t) draw();
   if (s && flat.matches && e.target.closest(".entry")) nodes.get(`s:${sel}`)?.scrollIntoView({ block: "start" }); // the map lies above the log there
 });
@@ -428,6 +523,7 @@ map.addEventListener("wheel", e => {
 /** All reviewer cards as wide as w, as far as there is room. */
 function resize(w) {
   want = Math.max(MIN, Math.min(Math.round(w), room()));
+  aim = "fit"; // once the edge is let go
   place();
 }
 const keep = () => { try { localStorage.setItem("v3-card", want); } catch {} };
@@ -469,6 +565,7 @@ function reveal(el) {
   look({ ...view, x: view.x + (m.left + m.right - b.left - b.right) / 2, y: view.y + (m.top + m.bottom - b.top - b.bottom) / 2 });
 }
 map.addEventListener("focusin", e => {
+  if (given) return;
   if (!flat.matches) map.scrollTo(0, 0); // before it is measured
   if (!flat.matches && e.target.matches(":focus-visible") && world.contains(e.target)) reveal(e.target);
 });
@@ -480,12 +577,17 @@ map.addEventListener("keydown", e => {
   keep();
   reveal(e.target);
 });
-new ResizeObserver(place).observe(map); // more room or less for the cards, too
+let screen = "";
+new ResizeObserver(() => { // more room or less for the cards, too; a map that only the numbers above it pushed is not fitted anew
+  const now = `${innerWidth} ${innerHeight}`;
+  if (screen !== now) aim = "fit";
+  screen = now;
+  place();
+}).observe(map);
 flat.addEventListener("change", draw);
 setInterval(() => {
   if (nowS() > expires) return draw();
   tickWords(list);
-  if ([...boxes].some(([id, b]) => nodes.get(id).offsetHeight !== b.h)) place(); // longer words took another line
 }, 1000);
 
 const trouble = { stream: "Connecting", board: "" };

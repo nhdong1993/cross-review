@@ -26,7 +26,7 @@ fs.writeFileSync(path.join(agents, "run", "test-slot.lock"), "");
 const FAR = path.join(tmp, "far # %é"), closedKey = "00000000-0000-4000-8000-000000000001";
 fs.mkdirSync(path.join(process.env.HOME, ".cross-review", "history"), { recursive: true });
 
-const MIN = 240; // the narrowest a reviewer card gets
+const MIN = 270; // the narrowest a reviewer card gets
 const now = Math.floor(Date.now() / 1000), root = path.join(tmp, "work"), pid = process.pid;
 const CC = { name: "claude-code", title: "Claude Code" }, CX = { name: "codex-mcp-client", title: "Codex" };
 const TITLES = ["Cart total ignores the discount", "A failed payment keeps the lock", "Retry can charge twice <img src=x onerror=alert(1)>", "The empty cart has no way back", "Currency is rounded per line", "The coupon field takes any length", "Two tabs overwrite each other", "The receipt misses the tax", "Old carts are never removed", "The total flickers on load"];
@@ -55,8 +55,8 @@ try {
   chrome = await launchChrome(bin, path.join(tmp, "chrome"));
   let p = await chrome.newPage(1440, 860);
   const watch = page => page.call("Page.addScriptToEvaluateOnNewDocument", { source: "window.errs=[];addEventListener('error',e=>errs.push(e.message));addEventListener('unhandledrejection',e=>errs.push(String(e.reason)));addEventListener('securitypolicyviolation',e=>errs.push('csp '+e.violatedDirective));"
-    // the streams a page opened, and the server's list of live sessions: it can come well after the past one it belongs to
-    + "const add=EventSource.prototype.addEventListener;EventSource.prototype.addEventListener=function(n,f){(window.streams||=new Set).add(this);add.call(this,n,n==='live'?e=>setTimeout(f,window.slow||0,e):f)}" });
+    // the streams a page opened, what each event last said, and the server's list of live sessions: it can come well after the past one it belongs to
+    + "const add=EventSource.prototype.addEventListener;EventSource.prototype.addEventListener=function(n,f){(window.streams||=new Set).add(this);add.call(this,n,e=>{(window.heard||={})[n]=e.data;n==='live'?setTimeout(f,window.slow||0,e):f(e)})}" });
   await watch(p);
   const texts = sel => p.evaluate(`[...document.querySelectorAll(${JSON.stringify(sel)})].map(e => e.textContent)`);
   const click = sel => p.evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
@@ -85,8 +85,8 @@ try {
   assert.equal(await p.evaluate(`document.querySelector('${CART} .tally').textContent`), "Round 2, 0/10 settled");
   assert.deepEqual(await p.evaluate(`(() => { const e = document.querySelector('${CART}'); return [e.querySelector('.run').textContent, e.querySelector('.act').textContent !== '', getComputedStyle(e.querySelector('.spin')).animationName, e.classList.contains('on')] })()`), ["gpt-6.3-astraxhigh", true, "orbit", true]);
   // its own tests, and the machine's: a failure is counted, a pass is not claimed
-  assert.match(await p.evaluate(`document.querySelector('${CART}').textContent`), /3 test runs, 1 failed/);
-  assert.deepEqual([await texts(".issues h3"), await texts(".ran span")], [["3 test runs, 1 failed in this review"], ["running", "failed", "ended"]]);
+  assert.match(await p.evaluate(`document.querySelector('${CART}').textContent`), /3 tests, 1 failed/);
+  assert.deepEqual([await texts(".issues h3"), await texts(".ran span")], [["3 tests, 1 failed in this review"], ["running", "failed", "ended"]]);
   const rings = () => p.evaluate("[...document.querySelectorAll('.ring')].map(e => [e.textContent, e.querySelector('[pathLength]')?.getAttribute('stroke-dasharray').split(' ').map(Math.round).join()])");
   assert.deepEqual(await rings(), [["86%Codex6 of 7 approved", "86,100"], ["6tests failedof 24 finished today, 1 running", "75,100"], ["13issues raised9 sessions", null]]);
   queued = { error: false, runs: [], today: 0, more: false, failed: 0, ended: null };
@@ -118,7 +118,7 @@ try {
   assert.match(await p.evaluate("document.querySelector('.agent.acts small').textContent"), /^1 session\d+:\d\d$/);
   await p.evaluate("window.was = document.querySelector('.agent.acts .clock').textContent");
   await p.waitFor("(c => c !== was && document.querySelector('.session[data-s=\"shop-web/review-impl-20261222-002\"] .now').textContent === `Answering ${c}`)(document.querySelector('.agent.acts .clock').textContent)");
-  // hours are told as such; at ten of them the words take a second line, and the cards below make room
+  // hours are told as such, on the same line
   await p.evaluate(`(() => { const [m, s] = document.querySelector('${CART} .now').textContent.match(/\\d+/g).map(Number), on = (35998 - m * 60 - s) * 1000; window.real = Date.now; Date.now = () => real() + on; })()`);
   await p.waitFor(`/^Working 10:00:0\\d$/.test(document.querySelector('${CART} .now').textContent)`);
   assert.equal(await overlaps(), 0, "no card lies on another past ten hours");
@@ -200,7 +200,7 @@ try {
   await nap(250);
   // on a phone a line of the log brings its session into sight
   await p.evaluate("[...document.querySelectorAll('.entry')].find(e => /Harvest/.test(e.textContent)).click()");
-  await p.waitFor("(b => b.top >= 0 && b.bottom <= innerHeight)(document.querySelector('.session.on').getBoundingClientRect())");
+  await p.waitFor("(b => b.top > -1 && b.bottom <= innerHeight)(document.querySelector('.session.on').getBoundingClientRect())");
 
   // ---------- one width for every reviewer card ----------
   const size = (w, h) => p.call("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
@@ -843,7 +843,7 @@ try {
   await project("folders");
   assert.deepEqual([await cards(), await p.evaluate("document.querySelector('#note').hidden"), await p.evaluate("document.querySelector('#note').textContent")], [[], false, "Nothing is running right now. Show all"]);
   await click("#note button");
-  assert.deepEqual([(await cards()).length, await p.evaluate("document.querySelector('#running').getAttribute('aria-pressed')"), await p.evaluate("document.activeElement.id")], [3, "false", "running"], "the newest, picked, and two more");
+  assert.deepEqual([(await cards()).length, await p.evaluate("document.querySelector('#running').getAttribute('aria-pressed')"), await p.evaluate("document.activeElement.id")], [2, "false", "running"], "the newest, picked, and one more");
   await project("All projects");
 
   // the log shows more on request
@@ -862,7 +862,7 @@ try {
   await p.waitFor("/No issues raised/.test(document.querySelector('.issues').textContent)");
   await p.evaluate("window.slow = 200");
   ahead = 1300;
-  await p.waitFor(`${card("Just approved")}[0]?.classList.contains('past')`);
+  await p.waitFor(`/^Silent/.test(${card("Waits for its agent")}[0]?.querySelector('.now').textContent)`);
   await nap(300);
   assert.equal(await twice(), 0, "one card and one panel for a session that changed sides");
   assert.ok(await p.evaluate(`${card("Just approved")}[0].classList.contains('on')`), "it stays picked");
@@ -966,6 +966,557 @@ try {
     } finally {
       process.env.HOME = process.env.USERPROFILE = HOME;
       await d3.close();
+    }
+  }
+
+  // ---------- finished reviews can be closed, each card says its kind, and the map holds still ----------
+  {
+    const R = path.join(tmp, "tidy"), BUSY = "busy/review-impl-20261222-001";
+    let on = 0;
+    const tidy = (ws, id, more) => put(ws, `review-impl-20261222-${id}`, { at: R, ...more });
+    const runs = (title, ago, n = 0, more = {}) => ({ title, ago, state: { pid }, rounds: [{ status: "running", started: now - ago + 5, elapsed: 0, acts: acts(n) }], ...more });
+    const over = (title, ago, more = {}) => ({ title, ago, meta: "APPROVE", state: { ended_at: now - ago + 100 }, rounds: [{ status: "completed", started: now - ago + 5, elapsed: 50, review: verdict("APPROVE", "Fine.") }], ...more });
+    const ODD = "review-<img src=x onerror=alert(1)>-of-a-kind-nobody-has-heard-of-until-today-and-a-long-one-too";
+    const KINDS = { impl: "review-impl", plan: "review-plan", think: "review-think", pr: "review-pr", delegate: "delegate-impl", [ODD]: ODD, constructor: "constructor" };
+    tidy("busy", "001", runs("Runs now", 100));
+    tidy("busy", "002", runs("Runs below it", 110));
+    Object.values(KINDS).forEach((skill, i) => tidy("kinds", `00${i + 1}`, runs(["USER_REQUEST", "QUESTION", "TASK", "PLAN_PATH", "PR_TITLE"].map(h => `## ${h}\nKind ${i + 1}\n`).join("\n").slice(16), 200 + i, 1, { skill })));
+    const gap = [{ status: "completed", started: now - 295, elapsed: 20, review: issue(1) + verdict("REVISE", "One gap.") }];
+    tidy("states", "001", { title: "Answers", ago: 300, rounds: gap });
+    tidy("states", "002", { title: "Is silent", ago: 3000, rounds: [{ ...gap[0], started: now - 2900 }] });
+    tidy("states", "003", { title: "Can go on", ago: 310, rounds: [{ status: "stopped", started: now - 305, elapsed: 20 }] });
+    tidy("states", "004", { title: "Reads it", ago: 320, inputs: ["## FIXED_ITEMS\nISSUE-1: fixed\n"], rounds: [{ ...gap[0], started: now - 315 }, { status: "completed", started: now - 290, elapsed: 10, review: verdict("REVISE", "Nothing new.") }] });
+    for (let i = 1; i <= 5; i++) tidy("shelf", `00${i}`, over(`Shelf ${i}`, 1000 + i * 10));
+    for (let i = 1; i <= 3; i++) tidy("trio", `00${i}`, over(`Trio ${i}`, 2000 + i * 10));
+    tidy("trio", "004", over("Trio old", 86400 * 3));
+    tidy("one", "001", over("Only one", 3000));
+    for (let i = 1; i <= 2; i++) tidy("two", `00${i}`, over(`Two ${i}`, 4000 + i * 10));
+    const d4 = await startV2({ root: R, tickMs: 200, queue: () => null, now: () => Math.floor(Date.now() / 1000) + on }), was = p;
+    try {
+      p = await chrome.newPage(1440, 860);
+      await watch(p);
+      await p.goto(d4.url);
+      await p.waitFor("location.pathname === '/'");
+      const open = async () => { await p.goto(`http://127.0.0.1:${d4.port}/v3/?${Math.random()}`); await p.waitFor("document.querySelectorAll('.session').length", 15000); };
+      const inFolder = ws => p.evaluate(`[...document.querySelectorAll('.session[data-s^="${ws}/"] b')].map(e => e.textContent)`);
+      const key = title => p.evaluate(`[...document.querySelectorAll('.session')].find(e => e.querySelector('b').textContent === ${JSON.stringify(title)}).dataset.s`);
+      const shut = async title => click(`[data-close="${await key(title)}"]`);
+      const entry = title => p.evaluate(`[...document.querySelectorAll('.entry')].find(e => e.querySelector('.head b').textContent === ${JSON.stringify(title)}).click()`);
+      const restore = () => p.evaluate("(b => b.hidden ? null : b.textContent)(document.querySelector('#restore'))");
+      const earlier = ws => p.evaluate(`[...document.querySelectorAll('.rest')].filter(e => e.dataset.more.endsWith("/${ws}")).map(e => e.textContent)`);
+      const folders = () => texts(".group header b"), rest = async () => (await texts('[data-more="folders"]'))[0] ?? null;
+      const span = h => p.evaluate(`(s => { s.value = '${h}'; s.onchange(); })(document.querySelector('#span'))`);
+      const sums = async () => [await texts("#strip b"), await texts(".ring"), await texts("#tabs small")];
+      const pickedNow = () => p.evaluate("document.querySelector('.session.on b')?.textContent ?? null"), focused = () => p.evaluate("document.activeElement.id || document.activeElement.dataset.s");
+      const top = q => p.evaluate(`document.querySelector(${JSON.stringify(q)}).getBoundingClientRect().top`), scale = () => p.evaluate("document.querySelector('#world').style.transform.match(/scale.*/)[0]");
+      const height = q => p.evaluate(`document.querySelector(${JSON.stringify(q)}).offsetHeight`);
+      await open();
+
+      // the kind: its short name, the whole one for who hovers or listens, and text whatever it says
+      assert.deepEqual(await p.evaluate("[...document.querySelectorAll('.session[data-s^=\"kinds/\"] .kind')].map(e => [e.textContent, e.title])"), Object.entries(KINDS));
+      assert.ok(await p.evaluate("[...document.querySelectorAll('.kind')].every(e => e.ariaLabel === e.title && e.role === 'img')"));
+      assert.equal(await p.evaluate("document.querySelectorAll('img[src=x]').length"), 0);
+      assert.ok(await p.evaluate("[...document.querySelectorAll('.session')].every(e => { const b = e.getBoundingClientRect(); return [...e.querySelectorAll('*')].every(x => x.getBoundingClientRect().right <= b.right + 1) && e.querySelector('b').clientWidth > 40; })"), "a long kind leaves room for the title");
+      await click(`.thread[data-peek="${await key("Kind 3")}"]`);
+      assert.deepEqual(await p.evaluate("(e => [e.textContent, e.title])(document.querySelector('#peek .kind'))"), ["think", "review-think"]);
+      assert.ok(await p.evaluate("(e => e.scrollWidth <= e.clientWidth)(document.querySelector('#peek .kind'))"), "whole in the small card, too");
+      await size(1186, 662);
+      for (const n of [5, 6]) {
+        await click(`.thread[data-peek="${await key(`Kind ${n}`)}"]`);
+        assert.deepEqual(await p.evaluate("(e => [e.scrollWidth <= e.clientWidth, e.querySelector('.run > span').clientWidth > 40, [...e.querySelectorAll('.who *')].every(x => x.getBoundingClientRect().right <= e.getBoundingClientRect().right)])(document.querySelector('#peek'))"), [true, true, true], `Kind ${n}: beside its kind, the model and the effort have room`);
+      }
+      await click("#peek .close");
+      await size(1440, 860);
+      // the kind is known before the thread is read, and when it cannot be
+      await p.evaluate("window.fetch0 = fetch; window.fetch = async () => ({ ok: false })");
+      await click(`.thread[data-peek="${await key("Shelf 2")}"]`);
+      await p.waitFor("/cannot be read/.test(document.querySelector('#peek .now').textContent)");
+      assert.equal(await p.evaluate("document.querySelector('#peek .kind').title"), "review-impl");
+      await p.evaluate("window.fetch = fetch0");
+      await click("#peek .close");
+
+      // only what is over can be closed
+      const closable = await p.evaluate("[...document.querySelectorAll('.close-card')].map(e => e.dataset.close.split('/')[0])");
+      assert.deepEqual([[...new Set(closable)], closable.length], [["shelf", "trio", "one"], 5]);
+      assert.deepEqual([await folders(), await rest(), await restore(), await pickedNow()], [["busy", "kinds", "states", "shelf", "trio", "one"], "1 more project", null, "Runs now"]);
+
+      // closing wins room: nothing comes up in its place, neither a card nor a project, and nothing is lost from the numbers and the log
+      const all = await sums();
+      assert.deepEqual([await inFolder("shelf"), await earlier("shelf")], [["Shelf 1", "Shelf 2"], ["3 earlier"]]);
+      await shut("Shelf 1");
+      assert.deepEqual([await inFolder("shelf"), await earlier("shelf"), await pickedNow(), await focused(), await restore()], [["Shelf 2"], ["3 earlier"], "Runs now", "shelf/review-impl-20261222-002", "Restore 1 closed"]);
+      await shut("Shelf 2");
+      assert.deepEqual([await folders(), await rest()], [["busy", "kinds", "states", "trio", "one"], "2 more projects"]);
+      await shut("Only one");
+      assert.deepEqual([await folders(), await rest(), await restore()], [["busy", "kinds", "states", "trio"], "2 more projects", "Restore 3 closed"], "one that has nothing left is not counted");
+      assert.deepEqual(await sums(), all);
+      await shot("closed");
+      await click('[data-more="folders"]');
+      assert.deepEqual([await folders(), await inFolder("shelf"), await earlier("shelf")], [["busy", "kinds", "states", "shelf", "trio", "two"], [], ["3 earlier"]]);
+
+      // kept over a visit, and a line of the log shows it for as long as it is picked
+      await open();
+      assert.deepEqual([await folders(), await restore(), await pickedNow()], [["busy", "kinds", "states", "trio"], "Restore 3 closed", "Runs now"]);
+      await entry("Shelf 1");
+      assert.deepEqual([await inFolder("shelf"), await pickedNow()], [["Shelf 1"], "Shelf 1"]);
+      await entry("Runs now");
+      assert.deepEqual(await inFolder("shelf"), []);
+
+      // Restore: what the filter shows, and no more; nothing to restore among what runs
+      await project("shelf");
+      await click("#running");
+      assert.deepEqual([await restore(), await p.evaluate("document.querySelector('#note').textContent")], [null, "Nothing is running right now. Show all"]);
+      await click("#running");
+      assert.equal(await restore(), "Restore 2 closed");
+      await click("#restore");
+      assert.deepEqual([await inFolder("shelf"), await restore()], [["Shelf 1", "Shelf 2"], null]);
+      // the picked one is closed: the next one is picked, then the one before; with none left the way back has the focus
+      await project("two");
+      await entry("Two 1");
+      await shut("Two 1");
+      assert.deepEqual([await inFolder("two"), await pickedNow(), await focused()], [["Two 2"], "Two 2", "two/review-impl-20261222-002"]);
+      await shut("Two 2");
+      assert.deepEqual([(await texts(".node")).length, await pickedNow(), await focused(), await p.evaluate("document.querySelector('#note').hidden"), await p.evaluate("document.querySelector('#note').textContent")], [0, null, "restore", false, "Every review here is closed. The log still lists them."]);
+      await click("#restore");
+      await entry("Two 2");
+      await shut("Two 2");
+      assert.equal(await pickedNow(), "Two 1");
+      await click("#restore");
+
+      // one of the two that is picked brings no third, and an older one is there while it is picked; and the time chosen holds for Restore too
+      await project("trio");
+      for (const n of [1, 2, 3, 1]) {
+        await entry(`Trio ${n}`);
+        assert.deepEqual([await inFolder("trio"), await earlier("trio")], n === 3 ? [["Trio 1", "Trio 2", "Trio 3"], []] : [["Trio 1", "Trio 2"], ["1 earlier"]]);
+      }
+      const day = await sums();
+      await span(168);
+      const week = await sums();
+      await click('[data-more^="ws:"]');
+      assert.deepEqual(await inFolder("trio"), ["Trio 1", "Trio 2", "Trio 3", "Trio old"]);
+      await shut("Trio old");
+      await entry("Trio 2");
+      await shut("Trio 2");
+      assert.equal(await pickedNow(), "Trio 3", "the one beside it, not the first");
+      assert.deepEqual([await inFolder("trio"), await restore(), await sums()], [["Trio 1", "Trio 3"], "Restore 2 closed", week]);
+      await span(24);
+      assert.deepEqual([await restore(), await sums()], ["Restore 1 closed", day]);
+      await click("#restore");
+      assert.deepEqual([await restore(), await sums()], [null, day]);
+      await span(168);
+      assert.deepEqual([await inFolder("trio"), await restore(), await sums()], [["Trio 1", "Trio 2", "Trio 3"], "Restore 1 closed", week]);
+      await click("#restore");
+      await span(24);
+      await project("All projects");
+
+      // closed right after the approval: the caller writes the end later, and it turns into a past one; a new round brings it back
+      const late = more => tidy("late", "001", { title: "Late end", ago: 90, rounds: [{ status: "completed", started: now - 80, elapsed: 30, review: verdict("APPROVE", "Fine.") }], ...more });
+      late();
+      await p.waitFor("/Late end/.test(document.querySelector('#world').textContent)");
+      const tall = await height('.session[data-s^="late/"]');
+      await shut("Late end");
+      late({ meta: "APPROVE", state: { ended_at: Math.floor(Date.now() / 1000) + 5, end_outcome: "finalized" } });
+      await p.waitFor("[...document.querySelectorAll('.entry')].some(e => /Late end.*returned the result/.test(e.textContent))");
+      assert.deepEqual(await inFolder("late"), []);
+      on = 1300;
+      await p.waitFor("[...document.querySelectorAll('.entry')].some(e => /Late end.*1 round/.test(e.textContent))");
+      assert.deepEqual(await inFolder("late"), []);
+      await entry("Late end");
+      assert.equal(await height('.session[data-s^="late/"]'), tall, "a finished card is as high when it is a past one");
+      await entry("Runs now");
+      const again = r => (fs.rmSync(path.join(R, "late", ".cross-review", "sessions", "review-impl-20261222-001"), { recursive: true }), 0) || late({ inputs: ["## FIXED_ITEMS\nNone\n"], rounds: [{ status: "completed", started: now - 80, elapsed: 30, review: verdict("APPROVE", "Fine.") }, r], ...(r.status === "running" ? { state: { pid } } : { meta: "APPROVE", state: { ended_at: now + 1295 } }) });
+      again({ status: "running", started: now + 1200, elapsed: 0, acts: acts(1) });
+      await p.waitFor("document.querySelector('.session.b-work[data-s^=\"late/\"]')");
+      again({ status: "completed", started: now + 1200, elapsed: 60, review: verdict("APPROVE", "Fine.") });
+      await p.waitFor("document.querySelector('.session.b-done[data-s^=\"late/\"]')");
+      on = 0;
+
+      // a card at work is as high whatever it has to say, at any width
+      const Q = `.session[data-s="${BUSY}"]`;
+      for (const w of [324, MIN]) {
+        await p.evaluate(`localStorage.setItem("v3-card", ${w})`);
+        tidy("busy", "001", runs("Runs now", 100));
+        await open();
+        await p.waitFor(`!document.querySelector('${Q} progress') && !document.querySelector('${Q} .act').textContent`);
+        const bare = await height(Q);
+        // looked at right after each drawing: the next one would put it right
+        await p.evaluate(`window.tight = 0; new MutationObserver(() => {
+          const boxes = [...document.querySelectorAll(".session")].map(e => [Number(e.style.transform.match(/, (.*)px/)[1]), e.offsetHeight]).sort((a, b) => a[0] - b[0]);
+          tight += boxes.filter(([y, h], i) => i && y < boxes[i - 1][0] + boxes[i - 1][1] + 10).length;
+        }).observe(document.querySelector("#world"), { childList: true, subtree: true })`);
+        tidy("busy", "001", { title: "Runs now", ago: 100, inputs: [fixes], state: { pid }, rounds: [{ ...r1, started: now - 95, elapsed: 5 }, { status: "running", started: now - 85, elapsed: 0, acts: acts(7), openLast: true }] });
+        await p.waitFor(`document.querySelector('${Q} progress') && document.querySelector('${Q} .act').textContent && /3 tests, 1 failed/.test(document.querySelector('${Q}').textContent)`);
+        assert.equal(await height(Q), bare, `${w}: with issues, tests and activity`);
+        assert.ok(await p.evaluate(`(e => e.title && e.title === e.textContent)(document.querySelector('${Q} .act'))`), "what is cut can be read whole");
+        assert.equal(await p.evaluate("window.tight"), 0, `${w}: at no drawing was a card placed as if it were lower than it is`);
+        assert.equal(await overlaps(), 0);
+        assert.ok(await top(".issues") >= await top("#map"), "the issues that came begin in sight");
+        await p.evaluate("window.real = Date.now; Date.now = () => real() + 36e6");
+        await p.waitFor(`/^Working 10:/.test(document.querySelector('${Q} .now').textContent)`);
+        assert.equal(await height(Q), bare, `${w}: past ten hours`);
+        assert.match((await texts('.session[data-s="states/review-impl-20261222-004"] .now'))[0], /^Reading the answer 10:/);
+        assert.ok(await p.evaluate("[...document.querySelectorAll('.session')].every(e => { const b = e.getBoundingClientRect(), n = e.querySelector('.now'); return n.scrollWidth <= n.clientWidth + 1 && [...e.querySelectorAll('*')].every(x => x.getBoundingClientRect().right <= b.right + 1); })"), `${w}: the state is whole, and nothing sticks out`);
+        await p.evaluate("Date.now = real");
+        await shot(`card-${w}`);
+      }
+      await p.evaluate("localStorage.removeItem('v3-card')");
+
+      // the picked card stays where it is while others come, end and are closed, on a fitted map and on one somebody placed
+      await open();
+      let n = 10;
+      for (const placed of [false, true]) {
+        await entry("Kind 2");
+        await nap(200);
+        if (placed) await click('[data-zoom="1.2"]');
+        const K = `.session[data-s="${await key("Kind 2")}"]`, y = await top(K), k = await scale();
+        const same = async what => { near(await top(K), y, `${what}, placed: ${placed}`); assert.equal(await scale(), k); };
+        const NEW = `Comes above ${++n}`;
+        tidy(`new-${n}`, "001", runs(NEW, 50 - n));
+        await p.waitFor(`document.querySelector('#world').textContent.includes("${NEW}")`);
+        assert.equal((await folders())[0], `new-${n}`);
+        await same("one that joins above it");
+        tidy(`new-${n}`, "001", over(NEW, 50 - n, { state: { ended_at: now } }));
+        await p.waitFor(`[...document.querySelectorAll('.session.b-done')].some(e => e.textContent.includes("${NEW}"))`);
+        await same("one that ends");
+        // with the keyboard: reaching the cross brings it into sight, pressing it moves nothing, wherever the focus goes next
+        await p.evaluate(`document.querySelector('[data-close="new-${n}/review-impl-20261222-001"]').focus({ preventScroll: true })`);
+        const then = await top(K);
+        await shut(NEW);
+        near(await top(K), then, `one that is closed, placed: ${placed}`);
+        assert.equal(await scale(), k);
+        assert.equal(await overlaps(), 0);
+      }
+      await click('[data-zoom="0"]');
+      {
+        // the issues of the picked one come: their panel grows downwards from where it stands
+        await entry("Kind 2");
+        await nap(200);
+        const y = await top(".issues");
+        tidy("kinds", "002", { title: "x\n\n## PLAN_PATH\nKind 2", ago: 201, skill: "review-plan", inputs: [fixes], state: { pid }, rounds: [{ ...r1, started: now - 195, elapsed: 5 }, { status: "running", started: now - 185, elapsed: 0, acts: acts(3) }] });
+        await p.waitFor("document.querySelectorAll('.issue').length === 8");
+        near(await top(".issues"), y, "the panel's top");
+        await click('[data-zoom="0"]');
+        assert.ok(await p.evaluate("(m => (b => b.top >= m.top && b.bottom <= m.bottom)(document.querySelector('.issues').getBoundingClientRect()))(document.querySelector('#map').getBoundingClientRect())"), "Fit brings all of it back");
+        // it ends, and later it is a past one, read anew: it stays where it is
+        const plan2 = path.join(R, "kinds", ".cross-review", "sessions", "review-impl-20261222-002");
+        fs.rmSync(plan2, { recursive: true });
+        tidy("kinds", "002", { title: "x\n\n## PLAN_PATH\nKind 2", ago: 201, skill: "review-plan", inputs: [fixes], meta: "APPROVE", state: { ended_at: now }, rounds: [{ ...r1, started: now - 195, elapsed: 5 }, { status: "completed", started: now - 185, elapsed: 50, review: verdict("APPROVE", "Fine.") }] });
+        await p.waitFor("document.querySelector('.session.on.b-done')");
+        const K2 = `.session[data-s="${await key("Kind 2")}"]`, stood = [await top(K2), await top(".issues")];
+        on = 1300;
+        await p.waitFor("[...document.querySelectorAll('.entry')].some(e => /Kind 2.*2 rounds/.test(e.textContent))");
+        await p.waitFor("document.querySelectorAll('.issue').length === 8");
+        await nap(200);
+        near(await top(K2), stood[0], "a review that became a past one");
+        near(await top(".issues"), stood[1], "its issues");
+        on = 0;
+        await p.waitFor("[...document.querySelectorAll('.entry')].every(e => !/Kind 2.*2 rounds/.test(e.textContent))");
+        // the numbers above take another row: the map is pushed down, the picked card is not
+        await size(820, 1000);
+        await nap(300);
+        const K = `.session[data-s="${await key("Kind 2")}"]`, card = await top(K), edge = await top("#map");
+        ["agy", "claude", "grok"].forEach((reviewer, i) => tidy(`other-${i}`, "001", over(`By ${reviewer}`, 50000 + i, { state: { ended_at: now - 49000, reviewer } })));
+        await p.waitFor("document.querySelectorAll('.ring').length === 5", 30000);
+        await nap(200);
+        assert.ok(await top("#map") > edge + 20, "they wrapped");
+        near(await top(K), card, "the picked card under more numbers");
+        await size(1440, 860);
+        await nap(200);
+      }
+      const inside = q => p.evaluate(`(m => [...document.querySelectorAll('${q}')].map(e => e.getBoundingClientRect()).every(b => b.top >= m.top - 1 && b.bottom <= m.bottom + 1))(document.querySelector('#map').getBoundingClientRect())`);
+      // one picked out of sight comes into sight, once its issues are read
+      await entry("Trio 1");
+      await p.waitFor("/No issues raised/.test(document.querySelector('.issues')?.textContent)");
+      assert.ok(await inside(".session.on, .issues"));
+      await clean("closing");
+      for (const ws of ["late", "new-11", "new-12", "other-0", "other-1", "other-2"]) fs.rmSync(path.join(R, ws), { recursive: true });
+      await p.waitFor("![...document.querySelectorAll('#folder option')].some(o => /^(late|new-|other-)/.test(o.textContent))", 30000);
+
+      // what is kept is no list of closings, or there is no place to keep it: the page works, and closes for as long as it is open
+      const slot = title => p.evaluate(`"v3-closed " + [...document.querySelector("#folder").options].find(o => o.value.endsWith("/shelf")).value + " " + [...document.querySelectorAll('.entry')].find(e => e.querySelector('.head b').textContent === ${JSON.stringify(title)}).dataset.s`);
+      const one = await slot("Shelf 1"), other = await slot("Shelf 2"), keep = (k, v) => p.evaluate(`localStorage.setItem(${JSON.stringify(k)}, ${JSON.stringify(v)})`);
+      await p.evaluate("localStorage.clear()");
+      for (const bad of ["null", "true", "-1", "1.5", "", " 1", '{"toString":1}', "9".repeat(320), "9007199254740993"]) {
+        await keep(one, bad);
+        await open();
+        assert.deepEqual([await restore(), await inFolder("shelf")], [null, ["Shelf 1", "Shelf 2"]], bad.slice(0, 20));
+      }
+      // another tab's closing this one has not heard of yet stays
+      await keep(other, "1");
+      await shut("Shelf 1");
+      assert.deepEqual(await p.evaluate(`[${JSON.stringify(one)}, ${JSON.stringify(other)}].map(k => localStorage.getItem(k))`), ["1", "1"]);
+      await p.evaluate(`localStorage.removeItem(${JSON.stringify(other)})`);
+      await open();
+      await entry("Shelf 2"); // picked here, closed there
+      // another tab closes and restores, this one follows
+      const tab = p;
+      p = await chrome.newPage(1440, 860);
+      await watch(p);
+      await open();
+      assert.deepEqual(await inFolder("shelf"), ["Shelf 2"]);
+      await shut("Shelf 2");
+      await tab.waitFor("document.querySelector('#restore').textContent === 'Restore 2 closed'");
+      assert.equal(await tab.evaluate(`document.querySelectorAll('.session[data-s^="shelf/"]').length`), 0);
+      // one it had picked is closed there while this one shows only what runs; and restored there, it does not lose what is picked here
+      await click("#restore");
+      await tab.waitFor("document.querySelector('#restore').hidden");
+      const inTab = title => tab.evaluate(`[...document.querySelectorAll('.entry')].find(e => e.querySelector('.head b').textContent === ${JSON.stringify(title)}).click()`), onTab = () => tab.evaluate("document.querySelector('.session.on b')?.textContent");
+      await inTab("Shelf 2");
+      await tab.evaluate("document.querySelector('#running').click()");
+      await shut("Shelf 2");
+      await nap(300);
+      await tab.evaluate("document.querySelector('#running').click()");
+      assert.deepEqual([await onTab(), await tab.evaluate("document.querySelector('#restore').textContent")], ["Runs now", "Restore 1 closed"]);
+      await inTab("Shelf 2");
+      const pickIn = name => tab.evaluate(`(s => { s.value = [...s.options].find(o => o.textContent === ${JSON.stringify(name)}).value; s.onchange(); })(document.querySelector('#folder'))`);
+      await click("#restore");
+      await tab.waitFor("document.querySelector('#restore').hidden");
+      assert.equal(await onTab(), "Shelf 2");
+      // a closing of a round that is over by now takes nothing away, on show or not
+      await pickIn("trio");
+      await tab.evaluate(`dispatchEvent(new StorageEvent("storage", { key: ${JSON.stringify(other)}, newValue: "0" }))`);
+      await pickIn("All projects");
+      assert.equal(await onTab(), "Shelf 2");
+      await pickIn("trio");
+      await tab.evaluate(`dispatchEvent(new StorageEvent("storage", { key: ${JSON.stringify(other)}, newValue: "1" }))`);
+      await pickIn("All projects");
+      assert.equal(await onTab(), "Runs now", "one of this round does");
+      await tab.evaluate(`dispatchEvent(new StorageEvent("storage", { key: ${JSON.stringify(other)}, newValue: null }))`);
+      // one looked up in the log though closed: restored and closed again there, it goes, on show or not
+      const there = v => tab.evaluate(`dispatchEvent(new StorageEvent("storage", { key: ${JSON.stringify(other)}, newValue: ${JSON.stringify(v)} }))`);
+      await there("1");
+      await nap(100);
+      await inTab("Shelf 2");
+      assert.equal(await onTab(), "Shelf 2");
+      await pickIn("trio");
+      await there(null);
+      await there("1");
+      await pickIn("All projects");
+      assert.equal(await onTab(), "Runs now");
+      // the next one was closed there a moment ago and is still drawn: the one after it is picked and has the focus
+      await there(null);
+      await nap(100);
+      await inTab("Shelf 1");
+      await there("1");
+      await tab.evaluate("document.querySelector('[data-close=\"shelf/review-impl-20261222-001\"]').click()");
+      assert.deepEqual([await onTab(), await tab.evaluate("document.activeElement.dataset.s")], ["Trio 1", "trio/review-impl-20261222-001"]);
+      await there(null);
+      await tab.evaluate("document.querySelector('#restore').click()");
+      await nap(100);
+      // closed there before this one has heard that it ended: its stream rests while the popup is open
+      await inTab("Runs below it");
+      await tab.evaluate("document.querySelector('#all').click()");
+      await tab.waitFor("document.querySelector('#pill').textContent === 'Paused'");
+      tidy("busy", "002", over("Runs below it", 110, { state: { ended_at: now } }));
+      await p.waitFor("document.querySelector('[data-close=\"busy/review-impl-20261222-002\"]')");
+      await shut("Runs below it");
+      await nap(200);
+      assert.equal(await onTab(), "Runs below it");
+      await tab.call("Page.bringToFront"); // a tab behind another hears of the closing only once it is seen
+      await tab.evaluate("document.querySelector('#popup .close').click()");
+      await tab.waitFor("document.querySelector('.session.on b')?.textContent === 'Runs now'");
+      assert.equal(await tab.evaluate("document.querySelectorAll('.session[data-s^=\"busy/\"]').length"), 1);
+      await p.call("Page.close");
+      p = tab;
+      const { identifier } = await p.call("Page.addScriptToEvaluateOnNewDocument", { source: "Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('no', 'SecurityError'); } })" });
+      await open();
+      await shut("Shelf 1");
+      assert.deepEqual([await inFolder("shelf"), await restore()], [["Shelf 2"], "Restore 1 closed"]);
+      await clean("no storage to close in");
+      await p.call("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+
+      // a phone: the cross and the thread beside each other, both on the card
+      await size(390, 844);
+      await open();
+      await shut("Trio 1");
+      for (const look of ["dark", "light"]) {
+        assert.ok(await p.evaluate(`[...document.querySelectorAll('.close-card')].every(e => { const a = e.getBoundingClientRect(), c = document.querySelector('.session[data-s="' + e.dataset.close + '"]').getBoundingClientRect(), t = document.querySelector('.thread[data-peek="' + e.dataset.close + '"]').getBoundingClientRect(); return a.width >= 34 && a.height >= 34 && a.top >= c.top && a.bottom <= c.bottom && a.right <= t.left && a.top === t.top; })`));
+        assert.equal(await overlaps(), 0);
+        await clean(`close 390 ${look}`);
+        await p.evaluate("document.querySelector('.close-card').scrollIntoView({ block: 'center' })");
+        await shot(`close-${look}-390`);
+        await click("#theme");
+      }
+      await p.call("Page.close");
+    } finally {
+      p = was;
+      await d4.close();
+    }
+  }
+
+  {
+    const R = path.join(tmp, "piles"), add = (ws, id, more) => put(ws, `review-impl-20261222-${id}`, { at: R, ...more });
+    const over = (title, ago) => ({ title, ago, meta: "APPROVE", state: { ended_at: now - ago + 100 }, rounds: [{ status: "completed", started: now - ago + 5, elapsed: 50, review: verdict("APPROVE", "Fine.") }] });
+    for (let i = 1; i <= 6; i++) for (const n of [1, 2]) add(`p${i}`, `00${n}`, over(`P${i}.${n}`, 1000 * i + n));
+    for (let i = 1; i <= 23; i++) add("pile", String(i).padStart(3, "0"), over(`Pile ${i}`, 9000 + i));
+    const d5 = await startV2({ root: R, tickMs: 200, queue: () => null }), was = p;
+    try {
+      p = await chrome.newPage(1440, 820);
+      await watch(p);
+      await p.goto(d5.url);
+      await p.waitFor("location.pathname === '/'");
+      const open = async () => { await p.goto(`http://127.0.0.1:${d5.port}/v3/?${Math.random()}`); await p.waitFor("document.querySelectorAll('.session').length", 15000); };
+      const entry = title => p.evaluate(`[...document.querySelectorAll('.entry')].find(e => e.querySelector('.head b').textContent === ${JSON.stringify(title)}).click()`);
+      const id = (ws, n) => `${ws}/review-impl-20261222-00${n}`, shut = (ws, n) => click(`[data-close="${id(ws, n)}"]`);
+      await open();
+      // a closed project looked at from the log goes when another is picked: what was asked for is in sight all the same
+      await shut("p1", 1);
+      await shut("p1", 2);
+      for (const goal of ["P6.2", "P5.1", "P6.1", "P5.1"]) { // the last one was read before, so it is looked at once only
+        await entry("P1.1");
+        await nap(150);
+        await entry(goal);
+        await p.waitFor("/No issues raised/.test(document.querySelector('.issues')?.textContent)");
+        assert.ok(await p.evaluate("(m => [...document.querySelectorAll('.session.on, .issues')].map(e => e.getBoundingClientRect()).every(b => b.top >= m.top - 1 && b.bottom <= m.bottom + 1))(document.querySelector('#map').getBoundingClientRect())"), goal);
+      }
+      await click("#restore");
+
+      // the last card in sight is closed with the keyboard: the focus goes on to one out of sight, the map does not
+      await entry("P1.1");
+      await nap(200);
+      const spot = q => p.evaluate(`document.querySelector('${q}').getBoundingClientRect().top`), stood = await spot(".session.on");
+      await p.evaluate(`document.querySelector('[data-close="${id("p4", 2)}"]').focus({ preventScroll: true })`);
+      assert.equal(await spot(".session.on"), stood, "the cross is in sight");
+      await shut("p4", 2);
+      assert.equal(await p.evaluate("document.activeElement.dataset.s"), id("p5", 1));
+      assert.ok(await p.evaluate("document.activeElement.getBoundingClientRect().bottom > document.querySelector('#map').getBoundingClientRect().bottom"));
+      assert.equal(await spot(".session.on"), stood);
+      await click("#restore");
+
+      // one closed but looked up in the log is still a card to go on to
+      await shut("p1", 2);
+      await entry("P1.2");
+      await shut("p1", 1);
+      assert.deepEqual([await p.evaluate("document.querySelector('.session.on b').textContent"), await p.evaluate("document.activeElement.dataset.s")], ["P1.2", id("p1", 2)]);
+      await click("#restore");
+      // Close pressed when the server has just said something that is not drawn yet: the picked title, the focus, and how many are closed
+      const late = (change, key) => p.evaluate(`(async () => {
+        await new Promise(r => setTimeout(r, 100)); // no drawing under way
+        const past = JSON.parse(heard.past), live = JSON.parse(heard.live), at = x => x.key === "${key}";
+        ${change};
+        for (const [n, d] of Object.entries({ past, live })) [...streams].at(-1).dispatchEvent(new MessageEvent(n, { data: JSON.stringify(d) }));
+        await new Promise(r => setTimeout(r, 5));
+        document.querySelector('[data-close="${key}"]').click();
+        return [document.querySelector(".session.on b")?.textContent, document.activeElement.dataset.s || document.activeElement.id, Object.keys(localStorage).filter(k => k.startsWith("v3-closed ")).length];
+      })()`);
+      await entry("P3.1");
+      assert.deepEqual(await late(`past.past = past.past.filter(x => x.key !== "${id("p3", 2)}")`, id("p3", 1)), ["P4.1", id("p4", 1), 1], "the one beside it is gone");
+      await open();
+      await click("#restore");
+
+      // the focus closing handed on is kept while the projects change places
+      await shut("p4", 1);
+      const holds = await p.evaluate("document.activeElement.dataset.s");
+      assert.equal(holds, id("p4", 2));
+      add("p4", "003", { title: "At work", ago: 60, state: { pid }, rounds: [{ status: "running", started: now - 50, elapsed: 0, acts: acts(1) }] });
+      await p.waitFor("document.querySelector('.group header b').textContent === 'p4'");
+      assert.equal(await p.evaluate("document.activeElement.dataset.s"), holds);
+      await click("#restore");
+
+      // one that has another round by now is not closed, over or at work; with nothing left at all the focus is on Running
+      await entry("P5.1");
+      assert.deepEqual(await late("past.past.find(at).rounds = 2", id("p3", 2)), ["P5.1", id("p3", 2), 0], "answered again");
+      await open();
+      await entry("P5.1");
+      assert.deepEqual(await late("live.push({ ...live[0], ...past.past.find(at), over: false, state: live[0].state }); past.past = past.past.filter(x => !at(x))", id("p3", 2)), ["P5.1", id("p3", 2), 0], "at work again");
+      assert.equal(await p.evaluate(`document.querySelector('[data-close="${id("p3", 2)}"]')`), null);
+      await open();
+      assert.deepEqual(await late("past.past = []; live.length = 0", id("p3", 1)), [null, "running", 0], "all gone");
+      await open();
+
+      // 22 of 23 closed: one press shows the project, one the card
+      await p.evaluate("(at => { for (let i = 1; i <= 22; i++) localStorage.setItem(`v3-closed ${at} pile/review-impl-20261222-${String(i).padStart(3, '0')}`, '1'); })([...document.querySelector('#folder').options].find(o => o.textContent === 'pile').value)");
+      await open();
+      assert.deepEqual(await texts('[data-more="folders"]'), ["1 more project"]);
+      await click('[data-more="folders"]');
+      await click('[data-more$="/pile"]');
+      assert.ok((await texts(".session b")).includes("Pile 23"), "one press");
+      await click("#restore");
+
+      // an older one that is picked is there, closed it is gone, however often; among the unfolded nothing comes up either
+      const pile = () => p.evaluate("[...document.querySelectorAll('.session[data-s^=\"pile/\"] b')].map(e => Number(e.textContent.slice(5)))"), left = async () => (await texts('[data-more$="/pile"]'))[0] ?? null;
+      const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+      await open();
+      await project("pile");
+      assert.deepEqual([await pile(), await left()], [[1, 2], "21 earlier"]);
+      for (const n of [3, 3, 4, 5]) {
+        await entry(`Pile ${n}`);
+        assert.deepEqual(await pile(), [1, 2, n]);
+        await shut("pile", n);
+        assert.deepEqual(await pile(), [1, 2]);
+      }
+      assert.equal(await left(), "18 earlier");
+      await click("#restore");
+      assert.deepEqual([await pile(), await left()], [[1, 2], "21 earlier"]);
+      await open();
+      await project("pile");
+      await click('[data-more$="/pile"]');
+      assert.deepEqual([await pile(), await left()], [range(1, 22), "1 earlier"]);
+      await entry("Pile 5");
+      assert.deepEqual([await pile(), await left()], [range(1, 22), "1 earlier"], "picked among them it changes nothing");
+      await shut("pile", 3);
+      assert.deepEqual([await pile(), await left()], [range(1, 22).filter(n => n !== 3), "1 earlier"]);
+      await click("#restore");
+
+      // many restored at once in another tab are drawn together here
+      await p.evaluate("(at => { for (let i = 1; i <= 22; i++) localStorage.setItem(`v3-closed ${at} pile/review-impl-20261222-${String(i).padStart(3, '0')}`, '1'); })([...document.querySelector('#folder').options].find(o => o.textContent === 'pile').value)");
+      await open();
+      const tab = p;
+      await project("pile");
+      await entry("Pile 23");
+      await tab.evaluate("window.drawn = 0; new MutationObserver(() => drawn++).observe(document.querySelector('#restore'), { childList: true, attributes: true })");
+      p = await chrome.newPage(1440, 820);
+      await watch(p);
+      await open();
+      await click("#restore");
+      await tab.waitFor("document.querySelector('#restore').hidden");
+      await entry("Pile 23");
+      await p.evaluate("document.querySelector('[data-close$=\"-023\"]').click()"); // and one picked here goes, with nothing in its place
+      await tab.waitFor("!document.querySelector('#restore').hidden");
+      assert.deepEqual(await tab.evaluate("[...document.querySelectorAll('.session b')].map(e => e.textContent)"), ["Pile 1", "Pile 2"]);
+      assert.ok(await tab.evaluate("drawn") < 12, `${await tab.evaluate("drawn")} drawings`);
+      await p.call("Page.close");
+      p = tab;
+
+      // what was picked went meanwhile: neither the keys nor Restore stumble over it
+      await project("p1");
+      await shut("p1", 1);
+      await shut("p1", 2);
+      await p.evaluate("(real => { Date.now = () => real() + 40 * 3600e3; document.querySelector('#restore').click(); Date.now = real; })(Date.now)");
+      assert.equal(await p.evaluate("document.activeElement.id"), "running");
+      await clean("restored too late");
+      await open();
+      await entry("At work");
+      await p.evaluate(`new Promise(done => {
+        const s = [...streams].at(-1), grip = document.querySelector('.grip[tabindex="0"]');
+        for (const [n, d] of [["live", "[]"], ["past", JSON.stringify({ past: [], root: "" })]]) s.dispatchEvent(new MessageEvent(n, { data: d }));
+        setTimeout(() => { grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); done(); }, 10); // heard, not drawn yet
+      })`);
+      await nap(200);
+      await clean("the picked one gone");
+      await p.call("Page.close");
+    } finally {
+      p = was;
+      await d5.close();
+    }
+    // more projects at work than a press adds: they are on the map already, so the press shows the others
+    const M = path.join(tmp, "many");
+    for (let i = 1; i <= 26; i++) put(`w${i}`, "review-impl-20261222-001", { at: M, title: `Work ${i}`, ago: 100 + i, state: { pid }, rounds: [{ status: "running", started: now - 90, elapsed: 0, acts: [] }] });
+    for (let i = 1; i <= 2; i++) put(`e${i}`, "review-impl-20261222-001", { at: M, ...over(`Ended ${i}`, 3000 + i) });
+    const d6 = await startV2({ root: M, tickMs: 200, queue: () => null });
+    try {
+      p = await chrome.newPage(1440, 820);
+      await p.goto(d6.url);
+      await p.waitFor("location.pathname === '/'");
+      await p.goto(`http://127.0.0.1:${d6.port}/v3/`);
+      await p.waitFor("document.querySelectorAll('.session').length", 15000);
+      assert.deepEqual([(await texts(".group")).length, await texts('[data-more="folders"]')], [26, ["2 more projects"]]);
+      await click('[data-more="folders"]');
+      assert.deepEqual([(await texts(".group")).length, await texts('[data-more="folders"]')], [28, []]);
+      await p.call("Page.close");
+    } finally {
+      p = was;
+      await d6.close();
     }
   }
 
